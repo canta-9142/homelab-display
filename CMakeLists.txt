@@ -39,6 +39,10 @@ target_compile_definitions(u5.elf PRIVATE STM32U5G9xx USE_HAL_DRIVER)
 target_compile_options(
   u5.elf PRIVATE ${CPU_FLAGS} --specs=nano.specs -Wall -Wextra
                  -ffunction-sections -fdata-sections)
+option(U5_DISPLAY "Build the LVGL screen for the DK2" OFF)
+if(U5_DISPLAY)
+  include(firmware/u5/display.cmake)
+endif()
 target_link_options(
   u5.elf PRIVATE ${CPU_FLAGS} --specs=nano.specs "-T${LINKER_SCRIPT}"
   -Wl,--gc-sections,--print-memory-usage,-Map=u5.map)

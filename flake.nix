@@ -2,6 +2,14 @@
   description = "Homelab Display firmware development";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/6b316287bae2ee04c9b93c8c858d930fd07d7338";
+  inputs.lvgl = {
+    url = "github:lvgl/lvgl/v9.3.0";
+    flake = false;
+  };
+  inputs.core-json = {
+    url = "github:FreeRTOS/coreJSON/v3.3.1";
+    flake = false;
+  };
   inputs.cube-u5 = {
     url = "github:STMicroelectronics/STM32CubeU5/v1.9.0";
     flake = false;
@@ -13,6 +21,23 @@
   };
   inputs.hal-u5 = {
     url = "github:STMicroelectronics/stm32u5xx_hal_driver/2552682ee5a0d6f826a6435750fc9267be65868b";
+    flake = false;
+  };
+  # Match the STM32CubeU5 BSP example's display and touch submodules.
+  inputs.dk2-bsp = {
+    url = "github:STMicroelectronics/stm32u5g9j-dk2-bsp/30d203dbbab42b8dd4bed5f04c1df12455324e1c";
+    flake = false;
+  };
+  inputs.bsp-common = {
+    url = "github:STMicroelectronics/stm32-bsp-Common/cf3581ba46e88944b604f6961505559b9efdac56";
+    flake = false;
+  };
+  inputs.gt911 = {
+    url = "github:STMicroelectronics/stm32-gt911/09249dc65e7947b9a3093b14ab8fcaab6feae419";
+    flake = false;
+  };
+  inputs.rk050hr18 = {
+    url = "github:STMicroelectronics/stm32-rk050hr18/acc765cf831ae24faf5c596ba324efc3c08a2644";
     flake = false;
   };
 
@@ -70,6 +95,15 @@
         STM32CUBE_U5 = cube-u5.outPath;
         CMSIS_DEVICE_U5 = cmsis-u5.outPath;
         STM32_HAL_U5 = hal-u5.outPath;
+        CORE_JSON = inputs.core-json.outPath;
+        LVGL = inputs.lvgl.outPath;
+        DK2_BSP = pkgs.runCommand "dk2-bsp" { } ''
+          mkdir -p $out/{Board,Components/gt911}
+          ln -s ${inputs.dk2-bsp}/* $out/Board/
+          ln -s ${inputs.gt911}/* $out/Components/gt911/
+          ln -s ${inputs.bsp-common} $out/Components/Common
+          ln -s ${inputs.rk050hr18} $out/Components/rk050hr18
+        '';
         CMAKE_GENERATOR = "Ninja";
         CMAKE_EXPORT_COMPILE_COMMANDS = "ON";
       };
@@ -101,7 +135,8 @@
       devShells.x86_64-linux = {
         build = pkgs.mkShellNoCC buildEnv;
         n6 = pkgs.mkShellNoCC {
-          inherit (buildEnv) packages CMAKE_GENERATOR CMAKE_EXPORT_COMPILE_COMMANDS;
+          packages = buildEnv.packages ++ [ pkgs.python3 ];
+          inherit (buildEnv) CMAKE_GENERATOR CMAKE_EXPORT_COMPILE_COMMANDS CORE_JSON;
           STM32CUBE_N6 = inputs.cube-n6.outPath;
           CMSIS_DEVICE_N6 = inputs.cmsis-n6.outPath;
           STM32_HAL_N6 = inputs.hal-n6.outPath;

@@ -2,9 +2,39 @@
 
 自宅サーバーの様子を、Grafanaを開かずにひと目で確認できる5インチの常設ディスプレイ。既存のPrometheusから読み取った値を、2枚のSTM32ボードで1台の表示端末として描画する。
 
-**現在地**　[Phase 1](docs/roadmap.md) 完了。U5 は内蔵 Flash から起動し、N6 は外部 Flash からの単独起動と Ethernet 通信を確認した。表示の目的と範囲は [コンセプト](docs/concept.md) を参照。
+**現在地**　[Phase 2](docs/roadmap.md) 完了。Linux と U5 で同じ一覧画面を表示し、N6 では Prometheus の CPU 使用率と鮮度を取得した。2枚のボードはまだ連携しておらず、画面には固定のサンプル値を表示する。表示の目的と範囲は [コンセプト](docs/concept.md) を参照。
+
+## 一覧画面
+
+[共通画面](display/dashboard.c) は LVGL 9.3.0 で 800×480 の RGB565 バッファに描画する。下部の `Normal`、`Missing`、`Stale` をクリックまたはタップすると、[サンプル](display/demo.c)が切り替わる。欠測は `--`、更新停止は薄くした前回値と経過時間で示す。
+
+### Linux シミュレータ
+
+```sh
+nix develop path:.#simulator --command bash -ec '
+  cmake -S simulator -B build/simulator -DCMAKE_BUILD_TYPE=Release
+  cmake --build build/simulator
+  ctest --test-dir build/simulator --output-on-failure
+  build/simulator/simulator
+'
+```
+
+SDL2 のウィンドウは Esc で閉じる。CTest はウィンドウを開かずにボタンの押下と解放を試し、`build/simulator/` に各状態の BMP を保存する。
+
+### U5 画面版
+
+```sh
+nix develop path:.#build --command bash -ec '
+  cmake -S . -B build/panel -DU5_DISPLAY=ON -DCMAKE_BUILD_TYPE=MinSizeRel
+  cmake --build build/panel
+'
+```
+
+書き込み用イメージは `build/panel/u5.bin`。STM32CubeU5 の DK2 用 BSP で LTDC と GT911 を初期化する。フレームバッファは `0x200C0000` から 768,000 バイトを使い、スタックとアプリケーションのデータはその下の 768 KiB に収める。実機で正常画面の全画素が Linux 版と一致し、タッチでの切り替えを USART1（115200 8N1）でも確認した。
 
 ## U5 のビルド
+
+既定のビルドは Phase 1 の LED 点滅と UART 出力の確認用。画面版とは出力先を分けている。
 
 x86_64 Linux で Flakes が有効な Nix を使う。初回は依存関係の取得にネットワーク接続が必要。リポジトリのルートで以下を実行する。CLI 専用の `build` シェルは CubeMX、IDE、実機、USB 権限を必要としない。
 
@@ -89,6 +119,43 @@ python3 firmware/n6/boot_image.py build/n6/n6-echo.bin build/n6/n6-echo-boot.bin
 
 Phase 1 のイメージは 81,600 バイトで、消去対象は先頭 2 セクタ（計 128 KiB）。書き込み時の照合に加え、読み戻した内容も一致した。JP1 と JP2 をともに 1–2 にした外部 Flash 起動モードで、電源再投入後にデバッガを接続せず、DHCP による IP アドレス取得と TCP 6000 番での 3 件のエコー応答を確認した。
 
+## N6 のデータ取得
+
+`PROMETHEUS_IPV4` を指定すると、エコーサーバーの代わりに [gateway.c](firmware/n6/gateway.c) を組み込む。接続先は IPv4 の HTTP（既定ポート 9090）。ビルド時に `PROMETHEUS_JOB`（既定 `node`）と `PROMETHEUS_INSTANCE`（既定 `ryzen`）を指定できる。生成したリクエストは `build/gateway/cpu.path` で確認できる。
+
+```sh
+nix develop path:.#n6 --command cmake -S firmware/n6 -B build/gateway \
+  -DCMAKE_BUILD_TYPE=MinSizeRel -DPROMETHEUS_IPV4="${HTTP_IP:?}" \
+  -DPROMETHEUS_PORT="${HTTP_PORT:-9090}"
+nix develop path:.#n6 --command cmake --build build/gateway
+nix develop path:.#hardware --command openocd \
+  -c 'set image build/gateway/n6-gateway.bin' -f firmware/n6/ram.cfg
+```
+
+ThreadX と NetX Duo で DHCP を取得し、30 秒ごとに `/api/v1/query` を照会する。CPU 使用率は直近 5 分の idle の増加率を全コアで平均して求める。同じクエリで各コアの最新サンプルのうち最も古い時刻を取得する。USART1 の `evaluated` はクエリ評価時刻、`observed` は元の観測時刻で、どちらも Unix 秒。初回の `age_ms` は両者の差で、同一サンプルの再取得時や取得失敗時もローカルの経過時間を反映する。90 秒以上で `stale=1` になる。
+
+### データ取得の検証
+
+[共通の状態管理](common/telemetry.c) と [coreJSON を使った応答解析](firmware/n6/prometheus.c) の PC テストは実機なしで実行できる。
+
+```sh
+nix develop path:. --command bash -ec '
+  cmake -S tests -B build/tests
+  cmake --build build/tests
+  ctest --test-dir build/tests --output-on-failure
+'
+```
+
+実機検証では ROCK 3B の Prometheus が localhost 限定のため、開発 PC で一時中継した。再現用の [relay.py](tests/relay.py) は、上記ビルドの `HTTP_IP`（開発 PC の LAN アドレス）と `HTTP_PORT` で待ち受ける。RAM ロード前に別の端末で起動する。
+
+```sh
+nix develop path:. --command python3 tests/relay.py \
+  --listen "${HTTP_IP:?}" --port "${HTTP_PORT:-9090}" \
+  --client "${N6_IP:?}" --ssh "${PROMETHEUS_SSH_HOST:?}"
+```
+
+指定した N6 の IPv4 アドレスと生成済みの GET パスだけを許可し、実データ、空の結果、不正な JSON、応答遅延、実データの順に試す。実データは既存の SSH 接続設定で接続先の `127.0.0.1:9090` から取得する。中継は 5 回の照会または約 3 分で終了する。実機の出力は `ok → empty → invalid → timeout → ok` と遷移し、最後の成功まで前回の値と観測時刻を保持した。
+
 ## データの流れ
 
 ```mermaid
@@ -109,7 +176,7 @@ UARTは筐体内の2枚を接続する。外部接続は給電と有線LANを想
 ## 開発方針
 
 - NixOS上でNix Flake、Arm GNU Toolchain、CMake、Ninjaを使う。ホスト側のUSB権限とSTの書き込みツールは通常のビルド環境から分離する。
-- CとSTM32Cube HAL/BSPを基本とする。画面はLVGLとSDLを第一候補にする。RTOSとネットワークスタックはN6のEthernet動作を確認してから選ぶ。
+- CとSTM32Cube HAL/BSPを基本とする。画面はLVGL、LinuxシミュレータはSDL2を使う。N6はThreadXとNetX Duoを使う。
 - MCU固有の初期化、通信形式、表示ロジックを分ける。CubeMXを使う場合は設定と生成コードを管理し、再生成でアプリケーションが失われないようにする。
 - 既存のPrometheusのURL、認証情報、ジョブ名やラベルは環境ごとに設定する。実際の認証情報をGitに含めない。
 
