@@ -84,6 +84,18 @@ static int live_snapshots(void)
 {
     Dashboard model = {0};
     dashboard_start(&model, false);
+    dashboard_ambient(true, 1750);
+    dashboard_render(0);
+    lv_refr_now(NULL);
+    for (unsigned level = 20; level <= 100; level += 20) {
+        tap(660, 440);
+        dashboard_ambient(true, 1750);
+        if (!model.light.manual || model.light.level != level) return 1;
+        if (level == 100 && SDL_SaveBMP(frame, "manual.bmp")) return 1;
+    }
+    tap(660, 440);
+    for (unsigned i = 0; i < 20; ++i) dashboard_ambient(true, 1750);
+    if (model.light.manual || model.light.level != 70) return 1;
     Channel *cpu = &model.rx.channels[0][METRIC_CPU];
     MetricState tx = {0};
     const MetricSample sample = {.hundredths = 282, .evaluated_ms = 1798594841892ULL,

@@ -46,6 +46,8 @@ foreach(
 endforeach()
 
 if(U5_LIVE)
-  target_compile_definitions(u5.elf PRIVATE U5_LIVE)
-  target_sources(u5.elf PRIVATE firmware/u5/receiver.c)
+  target_compile_definitions(u5.elf PRIVATE U5_LIVE HAL_ADC_MODULE_ENABLED)
+  target_sources(u5.elf PRIVATE firmware/u5/receiver.c firmware/u5/ambient.c
+                                "${HAL}/Src/stm32u5xx_hal_adc.c"
+                                "${HAL}/Src/stm32u5xx_hal_adc_ex.c")
 endif()

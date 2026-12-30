@@ -54,10 +54,8 @@ static lv_obj_t *ci_view, *ci_button, *ci_message, *ci_summary, *ci_range, *ci_n
 static unsigned page;
 static uint32_t tick;
 static bool sample_mode;
-static unsigned brightness = 80;
 
 int dashboard_selection(void) { return selected; }
-unsigned dashboard_brightness(void) { return brightness; }
 
 static void update_value(lv_obj_t *label, const MetricState *s, bool muted)
 {
@@ -264,11 +262,29 @@ static void navigate(lv_event_t *event)
     dashboard_render(tick);
 }
 
+static void show_brightness(void)
+{
+    const Backlight *light = &data->light;
+    if (light->manual) {
+        lv_label_set_text_fmt(brightness_label, "Manual  %u%%", light->level);
+    } else {
+        lv_label_set_text(brightness_label, light->ready ? "Brightness  Auto" : "ADC error");
+    }
+}
+
+void dashboard_ambient(bool valid, uint16_t raw)
+{
+    Backlight *light = &data->light;
+    bool ready = light->ready;
+    backlight_sample(light, valid, raw);
+    if (!light->manual && ready != light->ready) show_brightness();
+}
+
 static void cycle_brightness(lv_event_t *event)
 {
     (void)event;
-    brightness = brightness == 100 ? 20 : brightness + 20;
-    lv_label_set_text_fmt(brightness_label, "Brightness  %u%%", brightness);
+    backlight_cycle(&data->light);
+    show_brightness();
 }
 
 static void action(lv_obj_t *obj, lv_event_cb_t cb, int index)
@@ -314,7 +330,7 @@ static void make_table(void)
     if (!sample_mode) {
         lv_obj_t *button = box(table, 554, 413, 218, 54, 0x202020);
         action(button, cycle_brightness, 0);
-        brightness_label = text(button, 0, 0, "Brightness  80%", &lv_font_montserrat_18, WHITE);
+        brightness_label = text(button, 0, 0, "ADC error", &lv_font_montserrat_18, WHITE);
         lv_obj_center(brightness_label);
     }
 }

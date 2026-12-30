@@ -11,6 +11,16 @@ _Static_assert(FIFO_SIZE > CI_WIRE_MAX + NODE_COUNT * METRIC_COUNT * SNAPSHOT_WI
 static volatile uint8_t fifo[FIFO_SIZE];
 static volatile unsigned head, tail;
 static Dashboard dashboard;
+static bool ambient_ready;
+static uint32_t last_sample;
+static uint16_t raw;
+
+static void sample_light(uint32_t now)
+{
+    last_sample = now;
+    bool valid = ambient_ready && ambient_read(&raw);
+    dashboard_ambient(valid, raw);
+}
 
 void USART2_IRQHandler(void)
 {
@@ -48,7 +58,9 @@ bool receiver_init(void)
     HAL_NVIC_SetPriority(USART2_IRQn, 3, 0);
     HAL_NVIC_EnableIRQ(USART2_IRQn);
     SET_BIT(USART2->CR1, USART_CR1_RXNEIE_RXFNEIE);
+    ambient_ready = ambient_init();
     dashboard_start(&dashboard, false);
+    sample_light(HAL_GetTick());
     dashboard_render(HAL_GetTick());
     return true;
 }
@@ -59,6 +71,22 @@ void receiver_poll(void (*log_message)(const char *))
     static uint32_t burst_start;
     static bool pending;
     uint32_t now = HAL_GetTick();
+    if (now - last_sample >= BACKLIGHT_INTERVAL_MS) sample_light(now);
+    const Backlight *light = &dashboard.light;
+    static unsigned applied;
+    if (applied != light->level && BSP_LCD_SetBrightness(0, light->level) == BSP_ERROR_NONE) {
+        applied = light->level;
+    }
+    static uint32_t last_light_log;
+    static bool manual;
+    if (now - last_light_log >= 1000 || manual != light->manual) {
+        last_light_log = now;
+        manual = light->manual;
+        char line[72];
+        snprintf(line, sizeof(line), "CdS raw=%u level=%u mode=%s%s\r\n", raw, applied,
+                 manual ? "manual" : "auto", light->ready ? "" : " ADC error");
+        log_message(line);
+    }
     uint32_t previous_ci = dashboard.rx.ci_received_ms;
     while (tail != head) {
         uint8_t byte = fifo[tail];
@@ -86,12 +114,6 @@ void receiver_poll(void (*log_message)(const char *))
         selection = dashboard_selection();
         log_message(selection == CI_VIEW ? "Nix CI" : selection == OVERVIEW ? "Overview" : nodes[selection].id);
         log_message("\r\n");
-    }
-    static unsigned brightness = 80;
-    if (brightness != dashboard_brightness()) {
-        brightness = dashboard_brightness();
-        BSP_LCD_SetBrightness(0, brightness);
-        log_message("Brightness changed\r\n");
     }
     static uint32_t last_log;
     if (changed && now - last_log >= 1900) {

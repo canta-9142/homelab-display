@@ -89,7 +89,9 @@ void panel_run(void (*log_message)(const char *message))
     demo_start();
 #endif
     lv_refr_now(display);
+#ifndef U5_LIVE
     BSP_LCD_SetBrightness(0, 80);
+#endif
     log_message("LCD 800x480 RGB565 ready\r\n");
 
     TS_Init_t touch = {.Width = SCREEN_WIDTH, .Height = SCREEN_HEIGHT,
