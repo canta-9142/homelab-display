@@ -2,7 +2,33 @@
 
 自宅サーバーの様子を、Grafanaを開かずにひと目で確認できる5インチの常設ディスプレイ。既存のPrometheusから読み取った値を、2枚のSTM32ボードで1台の表示端末として描画する。
 
-**現在地**　[Phase 2](docs/roadmap.md) 完了。Linux と U5 で同じ一覧画面を表示し、N6 では Prometheus の CPU 使用率と鮮度を取得した。2枚のボードはまだ連携しておらず、画面には固定のサンプル値を表示する。表示の目的と範囲は [コンセプト](docs/concept.md) を参照。
+**現在地**　[Phase 3](docs/roadmap.md) で N6 と U5 を UART 接続し、1台の CPU 使用率を実機に表示した。N6 は RAM 実行で、Prometheus への接続には開発 PC の一時中継を使った。表示の目的と範囲は [コンセプト](docs/concept.md) を参照。
+
+## 実データ画面
+
+N6 の [gateway](firmware/n6/gateway.c) が Prometheus を約30秒ごとに照会し、別スレッドで最新の状態を約2秒ごとに送る。U5 は [USART2 の受信割り込み](firmware/u5/receiver.c) でデータを蓄え、描画ループで完全なフレームだけを処理する。画面には CPU 使用率、元の観測時刻（UTC）、経過時間、取得結果、UART の状態を表示する。
+
+| 信号 | [N6](https://www.st.com/resource/en/user_manual/um3417-stm32n6-nucleo144-board-mb1940-stmicroelectronics.pdf#page=32) | [U5](https://www.st.com/resource/en/user_manual/um3223-discovery-kit-with-stm32u5g9zj-mcu-stmicroelectronics.pdf#page=24) |
+|---|---|---|
+| 片方向 UART（115200 8N1） | D1、CN13-2、PD8、USART3 TX | D0、CN6-1、PA3、USART2 RX |
+| 共通 GND | CN5-6 | CN5-6 |
+
+各ボードは USB 給電で、電源ピン同士は接続しない。ログ出力は両方とも USART1 の ST-LINK 仮想シリアルポートを使う。
+
+```sh
+nix develop path:.#build --command bash -ec '
+  cmake -S . -B build/live -DU5_LIVE=ON -DCMAKE_BUILD_TYPE=MinSizeRel
+  cmake --build build/live
+'
+```
+
+実データ版は `build/live/u5.bin`。受信対象の `U5_INSTANCE` は N6 の `PROMETHEUS_INSTANCE` と同じ値を使う（既定 `ryzen`）。[N6 のデータ取得](#n6-のデータ取得)と同じビルドで UART 送信も有効になる。検証用中継は `tests/relay.py` の `--live-seconds 600` で最大10分間、実データのみを返す。
+
+### 通信と更新停止
+
+[共通のフレーム処理](common/snapshot.c) はバージョン、単位（CPU 使用率の 0.01% 刻み）、取得状態、値の有無、値、評価・観測時刻、経過時間、ノード識別子を送受信する。数値はリトルエンディアン。CRC-16/CCITT-FALSE を付け、境界の `0x7e` とエスケープの `0x7d` は本文中でエスケープする。途中からの受信や破損時は次の完全なフレームで復帰する。
+
+有効なフレームが6.5秒途切れると `UART lost`、元の観測から90秒以上経過すると `Stale` を表示する。取得失敗中も前回値を保持し、同じ観測時刻の再受信で経過時間を巻き戻さない。初回取得前は `--` と表示する。
 
 ## 一覧画面
 

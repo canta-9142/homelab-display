@@ -1,7 +1,7 @@
 #pragma once
 
 #include "lvgl.h"
-#include "telemetry.h"
+#include "snapshot.h"
 
 #define SCREEN_WIDTH 800
 #define SCREEN_HEIGHT 480
@@ -17,6 +17,7 @@ typedef struct {
 typedef enum { NORMAL, MISSING, STALE } Scenario;
 
 void dashboard_render(const Node nodes[NODE_COUNT], uint32_t now_ms);
+void live_render(const char *name, const Receiver *rx, uint32_t now);
 void demo_start(void);
 void demo_select(Scenario scenario);
 Scenario demo_current(void);

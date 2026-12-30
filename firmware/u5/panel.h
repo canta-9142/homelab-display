@@ -5,3 +5,8 @@
 
 bool panel_clock_init(void);
 void panel_run(void (*log_message)(const char *message));
+
+#ifdef U5_LIVE
+bool receiver_init(void);
+void receiver_poll(void (*log_message)(const char *));
+#endif

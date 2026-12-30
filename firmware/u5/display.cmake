@@ -44,3 +44,16 @@ foreach(
         tim_ex)
   target_sources(u5.elf PRIVATE "${HAL}/Src/stm32u5xx_hal_${module}.c")
 endforeach()
+
+if(U5_LIVE)
+  set(U5_INSTANCE
+      ryzen
+      CACHE STRING "Prometheus instance accepted over UART")
+  string(LENGTH "${U5_INSTANCE}" INSTANCE_LENGTH)
+  if(INSTANCE_LENGTH GREATER 64 OR NOT U5_INSTANCE MATCHES "^[a-zA-Z0-9_.:-]+$")
+    message(FATAL_ERROR "Invalid U5 instance label")
+  endif()
+  target_compile_definitions(u5.elf PRIVATE U5_LIVE
+                                            U5_INSTANCE="${U5_INSTANCE}")
+  target_sources(u5.elf PRIVATE firmware/u5/receiver.c)
+endif()

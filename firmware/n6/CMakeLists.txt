@@ -54,7 +54,7 @@ else()
     COMMENT "Generating Prometheus HTTP request"
     VERBATIM)
   list(FILTER SOURCES EXCLUDE REGEX "/app_netxduo[.]c$")
-  list(APPEND SOURCES gateway.c gateway_config.h
+  list(APPEND SOURCES gateway.c gateway_config.h ../../common/snapshot.c
        "$ENV{NETXDUO}/addons/web/nx_web_http_client.c")
   include(metrics.cmake)
   target_compile_options(metrics PRIVATE ${CPU_FLAGS} --specs=nano.specs

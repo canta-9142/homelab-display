@@ -53,6 +53,42 @@ static int snapshots(void)
     return demo_current() != NORMAL;
 }
 
+static int live_snapshots(void)
+{
+    Receiver rx = {0};
+    CpuState tx = {0};
+    const CpuSample sample = {.cpu_hundredths = 282, .evaluated_ms = 1798594841892ULL,
+                              .observed_ms = 1798594828403ULL};
+    const char *files[] = {"waiting.bmp", "current.bmp", "lost.bmp", "expired.bmp", "recovered.bmp"};
+    const uint32_t times[] = {0, 1000, 8000, 91000, 92000};
+    for (unsigned i = 0; i < sizeof(times) / sizeof(times[0]); ++i) {
+        uint32_t now = times[i];
+        if (i == 1 || i == 4) {
+            CpuSample reading = sample;
+            if (i == 4) {
+                reading.evaluated_ms += 90000;
+                reading.observed_ms += 90000;
+            }
+            cpu_update(&tx, now, FETCH_OK, &reading);
+            uint8_t wire[SNAPSHOT_WIRE_MAX];
+            size_t len = snapshot_encode(wire, "ryzen", &tx, now);
+            for (size_t j = 0; j < len; ++j) {
+                snapshot_feed(&rx, "ryzen", wire[j], now);
+            }
+        }
+        if (snapshot_online(&rx, now) != (i == 1 || i == 4) ||
+            cpu_is_stale(&rx.cpu, now, CPU_STALE_MS) != (i == 3)) {
+            return 1;
+        }
+        live_render("ryzen", &rx, now);
+        lv_refr_now(NULL);
+        if (SDL_SaveBMP(frame, files[i]) != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int run(void)
 {
     bool running = true;
@@ -77,7 +113,8 @@ static int run(void)
 
 int main(int argc, char **argv)
 {
-    bool capture = argc == 2 && strcmp(argv[1], "--snapshots") == 0;
+    bool live = argc == 2 && strcmp(argv[1], "--live-snapshots") == 0;
+    bool capture = live || (argc == 2 && strcmp(argv[1], "--snapshots") == 0);
     if (SDL_Init(capture ? SDL_INIT_TIMER : SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return 1;
@@ -100,8 +137,13 @@ int main(int argc, char **argv)
     pointer = lv_indev_create();
     lv_indev_set_type(pointer, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(pointer, read_pointer);
-    demo_start();
-    int result = capture ? snapshots() : run();
+    int result;
+    if (live) {
+        result = live_snapshots();
+    } else {
+        demo_start();
+        result = capture ? snapshots() : run();
+    }
     lv_deinit();
     SDL_FreeSurface(frame);
     if (window) {

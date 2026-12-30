@@ -3,11 +3,11 @@
 #include "nx_web_http_client.h"
 #include "gateway_config.h"
 #include "prometheus.h"
+#include "snapshot.h"
 #include <stdio.h>
 
 #define FETCH_TICKS (4 * NX_IP_PERIODIC_RATE)
 #define POLL_TICKS (30 * NX_IP_PERIODIC_RATE)
-#define STALE_MS 90000U
 _Static_assert(1000 % TX_TIMER_TICKS_PER_SECOND == 0, "Expected whole milliseconds per tick");
 
 static NX_PACKET_POOL pool;
@@ -18,6 +18,51 @@ static TX_THREAD worker;
 static ULONG ip_stack[Nx_IP_INSTANCE_THREAD_SIZE / sizeof(ULONG)];
 static ULONG arp[DEFAULT_ARP_CACHE_SIZE / sizeof(ULONG)];
 static ULONG worker_stack[3072];
+static TX_THREAD sender;
+static ULONG sender_stack[768];
+static TX_MUTEX lock;
+static CpuState state;
+
+static uint32_t now_ms(void)
+{
+    return tx_time_get() * (1000U / TX_TIMER_TICKS_PER_SECOND);
+}
+
+// Keep sending the cached reading even while DHCP or HTTP is blocked.
+static void send_snapshots(ULONG arg)
+{
+    (void)arg;
+    __HAL_RCC_GPIOD_CLK_ENABLE();
+    __HAL_RCC_USART3_CLK_ENABLE();
+    HAL_RIF_RISC_SetSlaveSecureAttributes(RIF_RISC_PERIPH_INDEX_USART3,
+                                          RIF_ATTRIBUTE_SEC | RIF_ATTRIBUTE_PRIV);
+    HAL_GPIO_ConfigPinAttributes(GPIOD, GPIO_PIN_8, GPIO_PIN_SEC | GPIO_PIN_NPRIV);
+    GPIO_InitTypeDef tx = {.Pin = GPIO_PIN_8, .Mode = GPIO_MODE_AF_PP,
+                           .Alternate = GPIO_AF7_USART3};
+    HAL_GPIO_Init(GPIOD, &tx);
+    UART_HandleTypeDef uart = {
+        .Instance = USART3,
+        .Init = {.BaudRate = 115200, .WordLength = UART_WORDLENGTH_8B,
+                 .StopBits = UART_STOPBITS_1, .Parity = UART_PARITY_NONE,
+                 .Mode = UART_MODE_TX, .OverSampling = UART_OVERSAMPLING_16,
+                 .ClockPrescaler = UART_PRESCALER_DIV1}
+    };
+    if (HAL_UART_Init(&uart) != HAL_OK) {
+        printf("USART3 init failed\r\n");
+        return;
+    }
+    for (;;) {
+        tx_mutex_get(&lock, TX_WAIT_FOREVER);
+        CpuState copy = state;
+        tx_mutex_put(&lock);
+        uint8_t bytes[SNAPSHOT_WIRE_MAX];
+        size_t len = snapshot_encode(bytes, CPU_INSTANCE, &copy, now_ms());
+        if (HAL_UART_Transmit(&uart, bytes, len, 100) != HAL_OK) {
+            printf("USART3 send failed\r\n");
+        }
+        tx_thread_sleep(2 * TX_TIMER_TICKS_PER_SECOND);
+    }
+}
 
 static FetchStatus request_error(UINT code)
 {
@@ -89,33 +134,65 @@ static void report(const CpuState *state, uint32_t now)
            s->cpu_hundredths / 100, s->cpu_hundredths % 100,
            (ULONG)(s->evaluated_ms / 1000), (ULONG)(s->evaluated_ms % 1000),
            (ULONG)(s->observed_ms / 1000), (ULONG)(s->observed_ms % 1000),
-           (ULONG)cpu_age_ms(state, now), cpu_is_stale(state, now, STALE_MS));
+           (ULONG)cpu_age_ms(state, now), cpu_is_stale(state, now, CPU_STALE_MS));
+}
+
+static void publish(FetchStatus status, const CpuSample *sample)
+{
+    uint32_t now = now_ms();
+    tx_mutex_get(&lock, TX_WAIT_FOREVER);
+    cpu_update(&state, now, status, sample);
+    tx_mutex_put(&lock);
+    report(&state, now);
 }
 
 static void poll_cpu(ULONG arg)
 {
     (void)arg;
     printf("N6 gateway: DHCP\r\n");
-    if (nx_dhcp_start(&dhcp) != NX_SUCCESS) {
-        Error_Handler();
-    }
-    ULONG actual, address, mask;
-    while (nx_ip_status_check(&ip, NX_IP_ADDRESS_RESOLVED, &actual, POLL_TICKS) != NX_SUCCESS) {
-        printf("Waiting for DHCP\r\n");
-    }
-    nx_ip_address_get(&ip, &address, &mask);
-    PRINT_IP_ADDRESS(address);
-
-    CpuState state = {0};
+    ULONG actual, address, mask, last_poll = 0;
+    bool dhcp_started = false, connected = false, down = false;
     for (;;) {
-        ULONG start = tx_time_get();
-        CpuSample sample;
-        FetchStatus status = fetch(&sample);
-        uint32_t now = tx_time_get() * (1000U / TX_TIMER_TICKS_PER_SECOND);
-        cpu_update(&state, now, status, &sample);
-        report(&state, now);
-        ULONG elapsed = tx_time_get() - start;
-        tx_thread_sleep(elapsed < POLL_TICKS ? POLL_TICKS - elapsed : 1);
+        if (nx_ip_interface_status_check(&ip, 0, NX_IP_LINK_ENABLED, &actual,
+                                         NX_IP_PERIODIC_RATE / 2) != NX_SUCCESS) {
+            if (!down) {
+                publish(FETCH_NETWORK, NULL);
+                down = true;
+                connected = false;
+                if (dhcp_started) {
+                    nx_dhcp_stop(&dhcp);
+                    nx_dhcp_reinitialize(&dhcp);
+                    dhcp_started = false;
+                }
+                nx_ip_driver_direct_command(&ip, NX_LINK_DISABLE, &actual);
+            }
+        } else {
+            if (down) {
+                nx_ip_driver_direct_command(&ip, NX_LINK_ENABLE, &actual);
+                down = false;
+            }
+            if (!dhcp_started) {
+                dhcp_started = nx_dhcp_start(&dhcp) == NX_SUCCESS;
+            }
+            if (dhcp_started && nx_ip_address_get(&ip, &address, &mask) == NX_SUCCESS && address) {
+                if (!connected || tx_time_get() - last_poll >= POLL_TICKS) {
+                    if (!connected) {
+                        PRINT_IP_ADDRESS(address);
+                    }
+                    connected = true;
+                    last_poll = tx_time_get();
+                    CpuSample sample;
+                    FetchStatus status = fetch(&sample);
+                    publish(status, &sample);
+                }
+            } else {
+                if (connected) {
+                    publish(FETCH_NETWORK, NULL);
+                }
+                connected = false;
+            }
+        }
+        tx_thread_sleep(NX_IP_PERIODIC_RATE);
     }
 }
 
@@ -132,7 +209,11 @@ UINT MX_NetXDuo_Init(VOID *memory_ptr)
         nx_arp_enable(&ip, arp, sizeof(arp)) != NX_SUCCESS ||
         nx_icmp_enable(&ip) != NX_SUCCESS || nx_udp_enable(&ip) != NX_SUCCESS ||
         nx_tcp_enable(&ip) != NX_SUCCESS ||
-        nx_dhcp_create(&dhcp, &ip, "DHCP") != NX_SUCCESS) {
+        nx_dhcp_create(&dhcp, &ip, "DHCP") != NX_SUCCESS ||
+        tx_mutex_create(&lock, "CPU state", TX_INHERIT) != TX_SUCCESS ||
+        tx_thread_create(&sender, "UART", send_snapshots, 0, sender_stack, sizeof(sender_stack),
+                         NX_APP_THREAD_PRIORITY, NX_APP_THREAD_PRIORITY,
+                         TX_NO_TIME_SLICE, TX_AUTO_START) != TX_SUCCESS) {
         return NX_NOT_SUCCESSFUL;
     }
     return tx_thread_create(&worker, "CPU poll", poll_cpu, 0, worker_stack, sizeof(worker_stack),

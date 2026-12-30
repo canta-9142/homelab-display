@@ -1,4 +1,4 @@
-"""Replay the five N6 polling checks using two read-only queries over SSH."""
+"""Serve the N6 test sequence or a time-limited read-only live query."""
 
 import argparse
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -26,11 +26,11 @@ class Handler(BaseHTTPRequestHandler):
 
         self.server.step += 1
         step = self.server.step
-        if step == 2:
+        if not args.live_seconds and step == 2:
             data = b'{"status":"success","data":{"resultType":"vector","result":[]}}'
-        elif step == 3:
+        elif not args.live_seconds and step == 3:
             data = b'{"status":"success","data":{'
-        elif step == 4:
+        elif not args.live_seconds and step == 4:
             self.log_message("delaying response for timeout test")
             time.sleep(7)
             return
@@ -67,17 +67,21 @@ if __name__ == "__main__":
     parser.add_argument("--port", required=True, type=int)
     parser.add_argument("--client", required=True, type=IPv4Address)
     parser.add_argument("--ssh", required=True)
+    parser.add_argument("--live-seconds", type=int, default=0,
+                        help="Forward only real queries for up to 600 seconds")
     parser.add_argument("--path", type=Path, default=Path("build/gateway/cpu.path"))
     args = parser.parse_args()
+    if not 0 <= args.live_seconds <= 600:
+        parser.error("Live duration must be between 0 and 600 seconds")
     cpu_path = args.path.read_text().strip()
     if args.listen.is_unspecified or not re.fullmatch(r"/api/v1/query\?query=[A-Za-z0-9%_.~-]+", cpu_path):
         parser.error("Specify a single local address and a generated CPU query path")
 
     with Relay((str(args.listen), args.port), Handler) as server:
         server.failed = False
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + (args.live_seconds or 180)
         server.timeout = 1
-        while server.step < 5 and time.monotonic() < deadline and not server.failed:
+        while (args.live_seconds or server.step < 5) and time.monotonic() < deadline and not server.failed:
             server.handle_request()
-        if server.failed or server.step != 5:
+        if server.failed or (not args.live_seconds and server.step != 5):
             raise SystemExit("Relay test incomplete")

@@ -73,7 +73,14 @@ void panel_run(void (*log_message)(const char *message))
     lv_display_t *display = lv_display_create(SCREEN_WIDTH, SCREEN_HEIGHT);
     lv_display_set_buffers(display, frame, NULL, FRAME_BYTES, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(display, flush);
+#ifdef U5_LIVE
+    if (!receiver_init()) {
+        log_message("USART2 init failed\r\n");
+        return;
+    }
+#else
     demo_start();
+#endif
     lv_refr_now(display);
     BSP_LCD_SetBrightness(0, 80);
     log_message("LCD 800x480 RGB565 ready\r\n");
@@ -88,14 +95,20 @@ void panel_run(void (*log_message)(const char *message))
     } else {
         log_message("GT911 init failed\r\n");
     }
+#ifndef U5_LIVE
     Scenario previous = NORMAL;
     const char *const labels[] = {"Normal\r\n", "Missing\r\n", "Stale\r\n"};
+#endif
     for (;;) {
         lv_timer_handler();
+#ifdef U5_LIVE
+        receiver_poll(log_message);
+#else
         if (previous != demo_current()) {
             previous = demo_current();
             log_message(labels[previous]);
         }
+#endif
         HAL_Delay(5);
     }
 }
