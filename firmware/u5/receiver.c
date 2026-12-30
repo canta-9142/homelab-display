@@ -7,7 +7,7 @@
 // One producer (USART2) and one consumer (the LVGL loop). One full escaped
 // frame fits even if LVGL is busy for the entire transmission.
 #define FIFO_SIZE 8192
-_Static_assert(FIFO_SIZE > TIME_WIRE_MAX + CI_WIRE_MAX + NODE_COUNT * METRIC_COUNT * SNAPSHOT_WIRE_MAX, "UART burst");
+_Static_assert(FIFO_SIZE > TIME_WIRE_MAX + CI_RUN_WIRE_MAX + CI_WIRE_MAX + NODE_COUNT * METRIC_COUNT * SNAPSHOT_WIRE_MAX, "UART burst");
 static volatile uint8_t fifo[FIFO_SIZE];
 static volatile unsigned head, tail;
 static Dashboard dashboard;

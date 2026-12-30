@@ -28,6 +28,24 @@ typedef enum {
 #define CI_ACTIVITY_BYTES 80
 #define CI_STALE_MS 15000U
 
+#define CI_RUN_STALE_MS 45000U
+
+typedef enum {
+    CI_RUN_UNKNOWN,
+    CI_RUN_SUCCESS,
+    CI_RUN_FAILURE,
+    CI_RUN_RUNNING,
+    CI_RUN_WAITING,
+    CI_RUN_CANCELLED,
+    CI_RUN_SKIPPED,
+    CI_RUN_BLOCKED,
+} CiRunStatus;
+
+typedef struct {
+    uint32_t number;
+    CiRunStatus status;
+} CiRun;
+
 typedef struct {
     uint32_t run, elapsed_s;
     uint16_t attempt;

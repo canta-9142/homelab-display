@@ -220,3 +220,39 @@ FetchStatus prom_parse_ci(const char *body, size_t size, CiSnapshot *out)
     *out = ci;
     return FETCH_OK;
 }
+
+FetchStatus forgejo_parse_latest_run(const char *body, size_t size, CiRun *out)
+{
+    if (!size) return FETCH_EMPTY;
+    if (size > CI_BODY_LIMIT) return FETCH_TOO_LARGE;
+    Value root = {body, size, JSONObject};
+    if (JSON_Validate(body, size) != JSONSuccess) return FETCH_INVALID;
+    Value runs = lookup(root, "workflow_runs");
+    if (runs.type != JSONArray) return FETCH_INVALID;
+    Value latest = lookup(runs, "[0]");
+    if (!latest.data) return FETCH_EMPTY;
+    double run;
+    Value status = lookup(latest, "status");
+    if (!number(lookup(latest, "index_in_repo"), JSONNumber, &run) ||
+        run < 1 || run > UINT32_MAX || run != (uint32_t)run ||
+        status.type != JSONString || !status.size) return FETCH_INVALID;
+    static const struct {
+        const char *name;
+        CiRunStatus status;
+    } statuses[] = {
+        {"success", CI_RUN_SUCCESS}, {"failure", CI_RUN_FAILURE},
+        {"running", CI_RUN_RUNNING}, {"in_progress", CI_RUN_RUNNING},
+        {"waiting", CI_RUN_WAITING}, {"queued", CI_RUN_WAITING},
+        {"pending", CI_RUN_WAITING}, {"requested", CI_RUN_WAITING},
+        {"cancelled", CI_RUN_CANCELLED}, {"canceled", CI_RUN_CANCELLED},
+        {"skipped", CI_RUN_SKIPPED}, {"blocked", CI_RUN_BLOCKED},
+    };
+    *out = (CiRun){.number = run, .status = CI_RUN_UNKNOWN};
+    for (unsigned i = 0; i < sizeof(statuses) / sizeof(statuses[0]); ++i) {
+        if (equals(status, statuses[i].name)) {
+            out->status = statuses[i].status;
+            break;
+        }
+    }
+    return FETCH_OK;
+}

@@ -68,8 +68,19 @@ static void test_ci(void)
     assert(CI_PARSE(VECTOR(TOTAL("13") "," FOUR_TASKS "," FOUR_TASKS "," FOUR_TASKS "," TASK("5"))) == FETCH_INVALID);
 }
 
+static void test_latest_run(void)
+{
+    const char response[] = "{\"workflow_runs\":[{\"index_in_repo\":436,\"status\":\"success\"}]}";
+    CiRun run = {0};
+    assert(forgejo_parse_latest_run(response, sizeof(response) - 1, &run) == FETCH_OK);
+    assert(run.number == 436 && run.status == CI_RUN_SUCCESS);
+    const char empty[] = "{\"workflow_runs\":[]}";
+    assert(forgejo_parse_latest_run(empty, sizeof(empty) - 1, &run) == FETCH_EMPTY);
+}
+
 int main(void)
 {
+    test_latest_run();
     test_ci();
     MetricSample sample;
     MetricState state = {0};

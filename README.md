@@ -10,11 +10,13 @@ N6 の [gateway](firmware/n6/gateway.c) が約30秒ごとに3台分をまとめ�
 
 起動時は[フリップ時計](display/flip.c)に日本時間を24時間表記で秒まで表示する。初回同期までは `--:--:--` を表示する。[U5 の時計](display/wall_clock.c)は N6 から届く NTP 時刻を優先する。専用フレームが6.5秒間届かない場合や旧版の N6 では、Prometheus の観測時刻と経過時間の和を使う。どちらも届かなくなった場合は U5 のタイマーで時刻を進め、受信が再開したらずれを補正する。
 
-時計の数字か `Homelab` をタップすると一覧が開く。一覧の `Clock` で時計に戻る。一覧・詳細・Nix CI で60秒間操作がないと自動で時計に戻る。時計の表示中も履歴と CI の受信を続ける。
+全画面で下部の `Homelab`、`Clock`、`Nix CI` からそれぞれ監視一覧、時計、CI の実行状況へ移動できる。時計の数字をタップしても一覧が開く。一覧・詳細・Nix CI で60秒間操作がないと自動で時計に戻る。時計の表示中も履歴と CI の受信を続ける。
 
-一覧で行をタップすると、CPU とメモリの詳細が開く。`Back` で一覧に戻る。グラフは過去15分、縦軸は 0〜100%。[履歴](display/history.c) は指標ごとに最大31点を RAM に保持し、同じ観測時刻の再送は追加しない。45秒を超える間隔は線を切る。再起動後は新しく届いたデータから履歴を作る。
+一覧で行をタップすると、CPU とメモリの詳細が開く。下部の `Homelab` で一覧に戻る。グラフは過去15分、縦軸は 0〜100%。[履歴](display/history.c) は指標ごとに最大31点を RAM に保持し、同じ観測時刻の再送は追加しない。45秒を超える間隔は線を切る。再起動後は新しく届いたデータから履歴を作る。
 
-時計の右下または一覧の左下の `Nix CI` で、実行番号、試行回数、ジョブ名、種別、処理名、経過時間を確認できる。件数はジョブ本体や並列ビルドを含む処理の総数。同じジョブの処理も別々に数える。N6 が処理名から `/nix/store/<ハッシュ>-` と末尾の `.drv` を取り除き、`linux-6.18.22` のように表示する。経過時間が長い順に最大12件を4件ずつ表示し、`Next` でページを循環する。
+すべての指標が UART から届いているとき、一覧の右上には `#436・Success` のように最新の Forgejo Actions 実行を表示する。結果に応じて表示色が変わる。CI の番号や状態を取得できないときは `CI unavailable` を表示する。
+
+下部の `Nix CI` で、実行番号、試行回数、ジョブ名、種別、処理名、経過時間を確認できる。件数はジョブ本体や並列ビルドを含む処理の総数。同じジョブの処理も別々に数える。N6 が処理名から `/nix/store/<ハッシュ>-` と末尾の `.drv` を取り除き、`linux-6.18.22` のように表示する。経過時間が長い順に最大12件を4件ずつ表示し、`Next` でページを循環する。
 
 U5 は設置方向に合わせて画面とタッチ座標を180度回転する。Linux シミュレータは通常の向きで表示する。
 
@@ -36,7 +38,7 @@ nix develop path:.#build --command bash -ec '
 
 ### CdS による自動調光
 
-実データ版は `Brightness Auto` で起動する。一覧の右下のボタンをタップするたびに自動 → 手動20% → 40% → 60% → 80% → 100% → 自動と切り替わる。手動時のみ輝度をパーセントで表示する。時計やノード詳細、Nix CI の表示中も調光を続ける。
+実データ版では全画面で CdS による自動調光が動作する。
 
 3.3 V 動作の CdS モジュールを [U5 の CN1](https://www.st.com/resource/en/user_manual/um3223-discovery-kit-with-stm32u5g9zj-mcu-stmicroelectronics.pdf#page=25) に接続する。VCC は6番（VDD）、GND は13番、AO は14番（PC0、ADC1_IN1）。AO の入力範囲は 0〜3.3 V。DO は使わない。
 
@@ -56,7 +58,7 @@ CI は約5秒ごとに照会し、総数と表示対象の処理を1フレーム
 
 ## サンプル画面
 
-[共通画面](display/dashboard.c) は実データ版とサンプル版で共用し、LVGL 9.3.0 で 800×480 の RGB565 バッファに描画する。下部の `Normal`、`Missing`、`Stale` をクリックまたはタップすると、[サンプル](display/demo.c)が切り替わる。欠測は `--`、更新停止は薄くした前回値と経過時間で示す。
+[共通画面](display/dashboard.c) は実データ版とサンプル版で共用し、LVGL 9.3.0 で 800×480 の RGB565 バッファに描画する。監視一覧の上部にある `Normal`、`Missing`、`Stale` をクリックまたはタップすると、[サンプル](display/demo.c)が切り替わる。欠測は `--`、更新停止は薄くした前回値と経過時間で示す。
 
 ### Linux シミュレータ
 
@@ -175,7 +177,7 @@ Phase 1 のイメージは 81,600 バイトで、消去対象は先頭 2 セク�
 
 常設版の N6 は DHCP 取得後に [Cloudflare の公開 NTP](https://developers.cloudflare.com/time-services/ntp/usage/)（`162.159.200.1`、UDP 123）と [SNTP](firmware/n6/sntp.c) で同期する。成功時は15分後、失敗時は2分後に再試行する。同期に失敗すると時刻フレームの送信を止める。同期先は CMake の `NTP_IPV4` で変更でき、空文字列で無効になる。既定値は `DISPLAY_PROXY=ON` のときだけ設定する。
 
-Prometheus の VIP（`192.168.11.235:9092`）を持つノードの Caddy が `GET /display/v1/nodes` と `GET /display/v1/ci` に対してそれぞれ固定クエリを実行する。設定は別リポジトリ `nixos-config` の `modules/system/server/prometheus.nix` と `modules/system/server/ha/prometheus.nix` にある。Prometheus は localhost 限定のまま、N6 からの通信を LAN アドレスと MAC アドレスで制限している。N6 の DHCP 予約は `192.168.11.151`（`00:80:e0:00:10:00`）。平文 HTTP のため信頼できる LAN 内で使用する。
+Prometheus の VIP（`192.168.11.235:9092`）を持つノードの Caddy が `GET /display/v1/nodes` と `GET /display/v1/ci` に対してそれぞれ固定クエリを実行する。`GET /display/v1/ci-run` は `nixos-config` の `main` の最新実行番号と状態を返す。設定は別リポジトリ `nixos-config` の `modules/system/server/prometheus.nix` と `modules/system/server/ha/prometheus.nix` にある。Prometheus は localhost 限定のまま、N6 からの通信を LAN アドレスと MAC アドレスで制限している。N6 の DHCP 予約は `192.168.11.151`（`00:80:e0:00:10:00`）。平文 HTTP のため信頼できる LAN 内で使用する。
 
 ```sh
 nix develop path:.#n6 --command cmake -S firmware/n6 -B build/standalone \

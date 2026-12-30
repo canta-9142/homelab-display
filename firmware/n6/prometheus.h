@@ -19,3 +19,5 @@ typedef struct {
 FetchStatus prom_parse(const char *body, size_t size, Readings *out);
 
 FetchStatus prom_parse_ci(const char *body, size_t size, CiSnapshot *out);
+
+FetchStatus forgejo_parse_latest_run(const char *body, size_t size, CiRun *out);

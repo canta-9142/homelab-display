@@ -87,7 +87,7 @@ static int snapshots(void)
     if (dashboard_selection() != CI_VIEW) return 1;
     advance(59990);
     if (dashboard_selection() != CI_VIEW) return 1;
-    tap(83, 36);
+    tap(100, 447);
     advance(100);
     if (dashboard_selection() != OVERVIEW) return 1;
     tap(126, 150);
@@ -101,24 +101,24 @@ static int snapshots(void)
     const char *files[] = {"normal.bmp", "missing.bmp", "stale.bmp"};
     for (unsigned i = 0; i < 3; ++i) {
         lv_refr_now(NULL);
-        click(339 + 174 * i, 440, true);
-        click(339 + 174 * i, 440, false);
+        click(294 + 102 * i, 35, true);
+        click(294 + 102 * i, 35, false);
         lv_refr_now(NULL);
         if (demo_current() != i || SDL_SaveBMP(frame, files[i]) != 0) {
             fprintf(stderr, "Failed to render %s: %s\n", files[i], SDL_GetError());
             return 1;
         }
-        tap(126, 440);
+        tap(680, 447);
         if (dashboard_selection() != CI_VIEW || SDL_SaveBMP(frame, ci_files[i])) return 1;
         if (i == NORMAL) {
-            tap(688, 440);
+            tap(688, 392);
             if (SDL_SaveBMP(frame, "ci-next.bmp")) return 1;
         }
-        tap(83, 36);
+        tap(100, 447);
         if (dashboard_selection() != OVERVIEW) return 1;
     }
-    click(339, 440, true);
-    click(339, 440, false);
+    click(294, 35, true);
+    click(294, 35, false);
     for (int n = 0; n < NODE_COUNT; ++n) {
         lv_refr_now(NULL);
         click(120, 150 + 96 * n, true);
@@ -126,9 +126,12 @@ static int snapshots(void)
         lv_refr_now(NULL);
         if (dashboard_selection() != n) return 1;
         if (n == 0 && SDL_SaveBMP(frame, "detail.bmp") != 0) return 1;
-        click(83, 36, true);
-        click(83, 36, false);
-        if (dashboard_selection() != -1) return 1;
+        tap(680, 447);
+        if (dashboard_selection() != CI_VIEW) return 1;
+        tap(400, 447);
+        if (dashboard_selection() != CLOCK_VIEW) return 1;
+        tap(100, 447);
+        if (dashboard_selection() != OVERVIEW) return 1;
     }
     return demo_current() != NORMAL;
 }
@@ -143,13 +146,6 @@ static int live_snapshots(void)
     if (dashboard_selection() != CLOCK_VIEW || SDL_SaveBMP(frame, "clock-wait.bmp")) return 1;
     tap(400, 220);
     if (dashboard_selection() != OVERVIEW) return 1;
-    for (unsigned level = 20; level <= 100; level += 20) {
-        tap(660, 440);
-        dashboard_ambient(true, 1750);
-        if (!model.light.manual || model.light.level != level) return 1;
-        if (level == 100 && SDL_SaveBMP(frame, "manual.bmp")) return 1;
-    }
-    tap(660, 440);
     for (unsigned i = 0; i < 20; ++i) dashboard_ambient(true, 1750);
     if (model.light.manual || model.light.level != 70) return 1;
     Channel *cpu = &model.rx.channels[0][METRIC_CPU];
@@ -232,12 +228,12 @@ static int live_snapshots(void)
     for (size_t i = 0; i < len; ++i) snapshot_feed(&model.rx, wire[i], 105000);
     dashboard_render(simulated_ms = 106000);
     lv_refr_now(NULL);
-    tap(688, 440);
-    tap(688, 440);
+    tap(688, 392);
+    tap(688, 392);
     if (SDL_SaveBMP(frame, "ci-limit.bmp")) return 1;
     dashboard_render(simulated_ms = 105000 + CI_STALE_MS);
     lv_refr_now(NULL);
-    tap(83, 36);
+    tap(100, 447);
     if (dashboard_selection() != OVERVIEW) return 1;
     advance(60000);
     if (dashboard_selection() != CLOCK_VIEW || SDL_SaveBMP(frame, "clock-offline.bmp")) return 1;

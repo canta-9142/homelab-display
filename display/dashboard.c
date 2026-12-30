@@ -43,21 +43,64 @@ typedef struct {
     lv_obj_t *age;
 } Row;
 
+typedef struct {
+    lv_obj_t *row;
+    lv_obj_t *value;
+} CiRunLine;
+
 static Dashboard *data;
-static lv_obj_t *table, *detail, *link, *brightness_label, *title;
+static lv_obj_t *table, *detail, *link, *title;
 static lv_obj_t *graphs[METRIC_COUNT], *numbers[METRIC_COUNT], *ages[METRIC_COUNT];
 static Row rows[NODE_COUNT];
 static WallClock clock_time;
-static lv_obj_t *clock_view, *clock_date, *clock_ci;
+static lv_obj_t *clock_view, *clock_date;
+static lv_obj_t *nav_indicator[3], *nav_ci;
+static const int nav_views[] = {OVERVIEW, CLOCK_VIEW, CI_VIEW};
 static int selected = CLOCK_VIEW;
 enum { PER_PAGE = 4 };
 static struct {
     lv_obj_t *line, *run, *attempt, *job, *kind, *activity, *elapsed;
 } tasks[PER_PAGE];
-static lv_obj_t *ci_view, *ci_button, *ci_message, *ci_summary, *ci_range, *ci_next;
+static lv_obj_t *ci_view, *ci_message, *ci_summary, *ci_range, *ci_next;
+static CiRunLine ci_latest, clock_latest;
 static unsigned page;
 static uint32_t tick;
 static bool sample_mode;
+
+// The bundled Montserrat font lacks the Japanese middle dot (U+30FB).
+static bool middle_dot_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *glyph,
+                             uint32_t codepoint, uint32_t next)
+{
+    (void)font;
+    (void)next;
+    if (codepoint != 0x30fb) return false;
+    *glyph = (lv_font_glyph_dsc_t){
+        .adv_w = 12, .box_w = 4, .box_h = 4, .ofs_x = 4, .ofs_y = 5,
+        .stride = 4, .format = LV_FONT_GLYPH_FORMAT_A8,
+    };
+    return true;
+}
+
+static const void *middle_dot_bitmap(lv_font_glyph_dsc_t *glyph, lv_draw_buf_t *buffer)
+{
+    (void)glyph;
+    (void)buffer;
+    static const uint8_t pixels[] = {
+         24, 184, 184,  24,
+        184, 255, 255, 184,
+        184, 255, 255, 184,
+         24, 184, 184,  24,
+    };
+    return pixels;
+}
+
+static lv_font_t ci_run_font;
+
+static const lv_font_t middle_dot_font = {
+    .get_glyph_dsc = middle_dot_glyph,
+    .get_glyph_bitmap = middle_dot_bitmap,
+    .static_bitmap = 1,
+};
 
 int dashboard_selection(void) { return selected; }
 
@@ -173,6 +216,37 @@ static void draw_graph(lv_event_t *event)
     }
 }
 
+static bool render_ci_run(lv_obj_t *label)
+{
+    static const struct {
+        const char *label;
+        uint32_t color;
+    } statuses[] = {
+        [CI_RUN_UNKNOWN] = {"Unknown", MUTED},
+        [CI_RUN_SUCCESS] = {"Success", 0x75d99b},
+        [CI_RUN_FAILURE] = {"Failure", 0xff8787},
+        [CI_RUN_RUNNING] = {"Running", 0x8dbdff},
+        [CI_RUN_WAITING] = {"Waiting", 0xffce73},
+        [CI_RUN_CANCELLED] = {"Cancelled", MUTED},
+        [CI_RUN_SKIPPED] = {"Skipped", MUTED},
+        [CI_RUN_BLOCKED] = {"Blocked", 0xffce73},
+    };
+    const CiRun *run = &data->rx.ci_run;
+    if (!run->number || tick - data->rx.ci_run_received_ms >= CI_RUN_STALE_MS) return false;
+
+    lv_label_set_text_fmt(label, "#%lu・%s", (unsigned long)run->number,
+                          statuses[run->status].label);
+    lv_obj_set_style_text_color(label, lv_color_hex(statuses[run->status].color), 0);
+    return true;
+}
+
+static bool render_latest_ci(CiRunLine line, bool visible)
+{
+    visible = visible && render_ci_run(line.value);
+    lv_obj_set_flag(line.row, LV_OBJ_FLAG_HIDDEN, !visible);
+    return visible;
+}
+
 static void render_ci(void)
 {
     const CiSnapshot *ci = &data->rx.ci;
@@ -180,23 +254,22 @@ static void render_ci(void)
     const char *state = ci->status == FETCH_PENDING ? "Waiting" :
                         ci->status != FETCH_OK ? "Unavailable" :
                         age >= CI_STALE_MS ? "Stale" : NULL;
-    if (selected == OVERVIEW || selected == CLOCK_VIEW) {
-        lv_obj_t *button = selected == CLOCK_VIEW ? clock_ci : ci_button;
-        char buf[48];
-        if (state || !ci->total) {
-            lv_snprintf(buf, sizeof(buf), "Nix CI    %s   >", state ? state : "Idle");
-        } else {
-            lv_snprintf(buf, sizeof(buf), "Nix CI    %u active   >", ci->total);
-        }
-        if (strcmp(lv_label_get_text(button), buf)) lv_label_set_text(button, buf);
-        return;
+    char buf[48];
+    if (state || !ci->total) {
+        lv_snprintf(buf, sizeof(buf), "Nix CI    %s", state ? state : "Idle");
+    } else {
+        lv_snprintf(buf, sizeof(buf), "Nix CI    %u active", ci->total);
     }
+    if (strcmp(lv_label_get_text(nav_ci), buf)) lv_label_set_text(nav_ci, buf);
+    if (selected != CI_VIEW) return;
     unsigned count = state ? 0 : ci_count(ci);
     if (page * PER_PAGE >= count) page = 0;
     unsigned first = page * PER_PAGE;
     unsigned end = LV_MIN(first + PER_PAGE, count);
     lv_obj_set_flag(ci_next, LV_OBJ_FLAG_HIDDEN, count <= PER_PAGE);
     lv_obj_set_flag(ci_message, LV_OBJ_FLAG_HIDDEN, count > 0);
+    bool show_latest = render_latest_ci(ci_latest, !state && !count);
+    lv_obj_align(ci_message, LV_ALIGN_CENTER, 0, show_latest ? -16 : 0);
     if (count) {
         lv_label_set_text_fmt(ci_summary, "%u active", ci->total);
         lv_label_set_text_fmt(ci_range, "%u-%u of %u%s", first + 1, end, ci->total,
@@ -223,6 +296,13 @@ static void render_ci(void)
     }
 }
 
+static void render_link(const char *connection)
+{
+    if (!connection && render_ci_run(link)) return;
+    lv_label_set_text(link, connection ? connection : "CI unavailable");
+    lv_obj_set_style_text_color(link, lv_color_hex(MUTED), 0);
+}
+
 void dashboard_render(uint32_t now)
 {
     tick = now;
@@ -241,12 +321,15 @@ void dashboard_render(uint32_t now)
         }
         if (selected == OVERVIEW) update_row(n);
     }
-    if (selected < 0) render_ci();
-    if (selected == CI_VIEW || selected == CLOCK_VIEW) return;
+    render_ci();
+    if (selected == CLOCK_VIEW) {
+        render_latest_ci(clock_latest, true);
+        return;
+    }
+    if (selected == CI_VIEW) return;
     if (selected == OVERVIEW) {
-        lv_label_set_text(link, sample_mode ? "Sample data" :
-                          online == NODE_COUNT * METRIC_COUNT ? "UART connected" :
-                          online ? "UART partial" : received ? "UART lost" : "Waiting for UART");
+        render_link(sample_mode || online == NODE_COUNT * METRIC_COUNT ? NULL :
+                    online ? "UART partial" : received ? "UART lost" : "Waiting for UART");
         return;
     }
     for (int m = 0; m < METRIC_COUNT; ++m) {
@@ -266,6 +349,10 @@ void dashboard_render(uint32_t now)
 static void show_view(int view)
 {
     selected = view;
+    int section = view >= 0 ? OVERVIEW : view;
+    for (unsigned i = 0; i < sizeof(nav_views) / sizeof(nav_views[0]); ++i) {
+        lv_obj_set_flag(nav_indicator[i], LV_OBJ_FLAG_HIDDEN, nav_views[i] != section);
+    }
     lv_obj_set_flag(clock_view, LV_OBJ_FLAG_HIDDEN, selected != CLOCK_VIEW);
     if (selected == CLOCK_VIEW) {
         wall_clock_advance(&clock_time, lv_tick_get());
@@ -281,7 +368,8 @@ static void show_view(int view)
 
 static void navigate(lv_event_t *event)
 {
-    show_view((intptr_t)lv_event_get_user_data(event));
+    int view = (intptr_t)lv_event_get_user_data(event);
+    if (view != selected) show_view(view);
 }
 
 static void clock_timer(lv_timer_t *timer)
@@ -301,35 +389,27 @@ void dashboard_demo_time(uint64_t utc_ms)
     flip_update(utc_ms, clock_date, true);
 }
 
-static void show_brightness(void)
-{
-    const Backlight *light = &data->light;
-    if (light->manual) {
-        lv_label_set_text_fmt(brightness_label, "Manual  %u%%", light->level);
-    } else {
-        lv_label_set_text(brightness_label, light->ready ? "Brightness  Auto" : "ADC error");
-    }
-}
-
 void dashboard_ambient(bool valid, uint16_t raw)
 {
-    Backlight *light = &data->light;
-    bool ready = light->ready;
-    backlight_sample(light, valid, raw);
-    if (!light->manual && ready != light->ready) show_brightness();
-}
-
-static void cycle_brightness(lv_event_t *event)
-{
-    (void)event;
-    backlight_cycle(&data->light);
-    show_brightness();
+    backlight_sample(&data->light, valid, raw);
 }
 
 static void action(lv_obj_t *obj, lv_event_cb_t cb, int index)
 {
     lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+}
+
+static CiRunLine make_latest_ci(lv_obj_t *parent, lv_align_t align, int y)
+{
+    lv_obj_t *row = box(parent, 0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 5, 0);
+    lv_obj_align(row, align, 0, y);
+    text(row, 0, 0, "Last CI Status:", &ci_run_font, WHITE);
+    lv_obj_t *value = text(row, 0, 0, "", &ci_run_font, MUTED);
+    return (CiRunLine){.row = row, .value = value};
 }
 
 static void make_clock(void)
@@ -344,16 +424,32 @@ static void make_clock(void)
         box(clock_view, x, 256, 12, 12, WHITE);
     }
     flip_create(clock_view);
-    box(clock_view, 24, 387, 752, 1, RULE);
-    lv_obj_t *home = box(clock_view, 24, 388, 220, 92, 0);
-    for (int i = 0; i < 3; ++i) box(home, 4 + 9*i, 37 - 7*i, 6, 10 + 7*i, WHITE);
-    text(home, 44, 28, "Homelab   >", &lv_font_montserrat_18, WHITE);
-    lv_obj_t *zone = text(clock_view, 0, 0, "JST", &lv_font_montserrat_16, DIM);
-    lv_obj_align(zone, LV_ALIGN_TOP_MID, 0, 418);
-    lv_obj_t *ci = box(clock_view, 524, 388, 252, 92, 0);
-    action(ci, navigate, CI_VIEW);
-    clock_ci = text(ci, 0, 0, "", &lv_font_montserrat_18, WHITE);
-    lv_obj_align(clock_ci, LV_ALIGN_TOP_RIGHT, -4, 28);
+    clock_latest = make_latest_ci(clock_view, LV_ALIGN_TOP_MID, 359);
+}
+
+static void make_navigation(void)
+{
+    enum { NAV_Y = 415, NAV_HEIGHT = SCREEN_HEIGHT - NAV_Y };
+    lv_obj_t *nav = box(lv_screen_active(), 0, NAV_Y, SCREEN_WIDTH, NAV_HEIGHT, 0);
+    box(nav, 24, 0, 752, 1, RULE);
+    const int positions[] = {24, 274, 526};
+    for (unsigned i = 0; i < sizeof(nav_views) / sizeof(nav_views[0]); ++i) {
+        lv_obj_t *tab = box(nav, positions[i], 1, 250, NAV_HEIGHT - 1, 0);
+        action(tab, navigate, nav_views[i]);
+        nav_indicator[i] = box(tab, 0, 0, 250, 2, WHITE);
+        if (nav_views[i] == OVERVIEW) {
+            lv_obj_t *brand = box(tab, 0, 0, LV_SIZE_CONTENT, 24, 0);
+            lv_obj_center(brand);
+            for (int j = 0; j < 3; ++j) box(brand, 9 * j, 14 - 7 * j, 6, 10 + 7 * j, WHITE);
+            lv_obj_t *label = text(brand, 0, 0, "Homelab", &lv_font_montserrat_18, WHITE);
+            lv_obj_align(label, LV_ALIGN_LEFT_MID, 36, 0);
+        } else if (nav_views[i] == CLOCK_VIEW) {
+            lv_obj_center(text(tab, 0, 0, "Clock", &lv_font_montserrat_18, WHITE));
+        } else {
+            nav_ci = text(tab, 0, 0, "", &lv_font_montserrat_18, WHITE);
+            lv_obj_center(nav_ci);
+        }
+    }
 }
 
 static void make_table(void)
@@ -363,7 +459,8 @@ static void make_table(void)
         box(table, 28 + 9 * i, 38 - 7 * i, 6, 10 + 7 * i, WHITE);
     }
     text(table, 68, 17, "Homelab", &lv_font_montserrat_28, WHITE);
-    link = text(table, 564, 24, "", &lv_font_montserrat_18, MUTED);
+    link = text(table, 0, 0, "", &ci_run_font, MUTED);
+    lv_obj_align(link, LV_ALIGN_TOP_RIGHT, -28, 24);
     text(table, 28, 80, "NODE", &lv_font_montserrat_16, MUTED);
     text(table, 254, 80, "CPU", &lv_font_montserrat_16, MUTED);
     text(table, 436, 80, "MEMORY", &lv_font_montserrat_16, MUTED);
@@ -385,46 +482,29 @@ static void make_table(void)
         rows[n].age = text(row, 620, 47, "", &lv_font_montserrat_16, MUTED);
         text(row, 760, 33, ">", &lv_font_montserrat_18, MUTED);
     }
-    box(table, 28, 400, 744, 1, RULE);
-    lv_obj_t *ci = box(table, 28, 413, sample_mode ? 212 : 252, 54, 0x202020);
-    action(ci, navigate, CI_VIEW);
-    ci_button = text(ci, 0, 0, "", &lv_font_montserrat_18, WHITE);
-    lv_obj_center(ci_button);
-    lv_obj_t *clock_button = box(table, 300, sample_mode ? 10 : 413, 234, 54, 0x202020);
-    action(clock_button, navigate, CLOCK_VIEW);
-    lv_obj_center(text(clock_button, 0, 0, "Clock", &lv_font_montserrat_18, WHITE));
-    if (!sample_mode) {
-        lv_obj_t *button = box(table, 554, 413, 218, 54, 0x202020);
-        action(button, cycle_brightness, 0);
-        brightness_label = text(button, 0, 0, "ADC error", &lv_font_montserrat_18, WHITE);
-        lv_obj_center(brightness_label);
-    }
 }
 
 static void make_detail(void)
 {
     detail = box(lv_screen_active(), 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, BG);
     lv_obj_add_flag(detail, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_t *back = box(detail, 24, 13, 120, 54, 0x202020);
-    action(back, navigate, -1);
-    lv_obj_center(text(back, 0, 0, "<  Back", &lv_font_montserrat_18, WHITE));
-    title = text(detail, 166, 22, "", &lv_font_montserrat_28, WHITE);
+    title = text(detail, 28, 22, "", &lv_font_montserrat_28, WHITE);
     lv_obj_set_size(title, 380, 37);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     text(detail, 567, 29, sample_mode ? "Sample  /  15 min" : "Last 15 minutes",
          &lv_font_montserrat_18, MUTED);
     for (int m = 0; m < METRIC_COUNT; ++m) {
-        int y = 87 + 184 * m;
+        int y = 80 + 154 * m;
         text(detail, 28, y + 6, m == METRIC_CPU ? "CPU" : "Memory", &lv_font_montserrat_24, WHITE);
         numbers[m] = text(detail, 192, y, "", &lv_font_montserrat_28, WHITE);
         ages[m] = text(detail, 478, y + 9, "", &lv_font_montserrat_16, MUTED);
-        graphs[m] = box(detail, 88, y + 59, 684, 102, BG);
+        graphs[m] = box(detail, 88, y + 53, 684, 94, BG);
         lv_obj_add_event_cb(graphs[m], draw_graph, LV_EVENT_DRAW_MAIN, (void *)(intptr_t)m);
-        text(detail, 28, y + 50, "100%", &lv_font_montserrat_16, MUTED);
-        text(detail, 48, y + 149, "0%", &lv_font_montserrat_16, MUTED);
+        text(detail, 28, y + 46, "100%", &lv_font_montserrat_16, MUTED);
+        text(detail, 48, y + 135, "0%", &lv_font_montserrat_16, MUTED);
     }
-    text(detail, 88, 446, "-15 min", &lv_font_montserrat_16, MUTED);
-    text(detail, 729, 446, "Now", &lv_font_montserrat_16, MUTED);
+    text(detail, 88, 391, "-15 min", &lv_font_montserrat_16, MUTED);
+    text(detail, 729, 391, "Now", &lv_font_montserrat_16, MUTED);
 }
 
 static void next_page(lv_event_t *event)
@@ -447,10 +527,7 @@ static void make_ci(void)
 {
     ci_view = box(lv_screen_active(), 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, BG);
     lv_obj_add_flag(ci_view, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_t *back = box(ci_view, 24, 13, 120, 54, 0x202020);
-    action(back, navigate, OVERVIEW);
-    lv_obj_center(text(back, 0, 0, "<  Back", &lv_font_montserrat_18, WHITE));
-    text(ci_view, 166, 22, "Nix CI", &lv_font_montserrat_28, WHITE);
+    text(ci_view, 28, 22, "Nix CI", &lv_font_montserrat_28, WHITE);
     ci_summary = text(ci_view, 0, 0, "", &lv_font_montserrat_18, MUTED);
     lv_obj_align(ci_summary, LV_ALIGN_TOP_RIGHT, -28, 29);
     text(ci_view, 28, 80, "RUN", &lv_font_montserrat_16, MUTED);
@@ -460,22 +537,22 @@ static void make_ci(void)
     box(ci_view, 28, 112, 744, 1, RULE);
     ci_message = text(ci_view, 0, 0, "", &lv_font_montserrat_24, MUTED);
     lv_obj_center(ci_message);
+    ci_latest = make_latest_ci(ci_view, LV_ALIGN_CENTER, 18);
     for (unsigned i = 0; i < PER_PAGE; ++i) {
-        lv_obj_t *line = box(ci_view, 0, 113 + 72 * i, SCREEN_WIDTH, 71, BG);
+        lv_obj_t *line = box(ci_view, 0, 113 + 64 * i, SCREEN_WIDTH, 64, BG);
         tasks[i].line = line;
         tasks[i].run = field(line, 28, 10, 110, false);
-        tasks[i].attempt = field(line, 28, 39, 110, true);
+        tasks[i].attempt = field(line, 28, 34, 110, true);
         tasks[i].job = field(line, 146, 10, 202, false);
-        tasks[i].kind = field(line, 146, 39, 202, true);
+        tasks[i].kind = field(line, 146, 34, 202, true);
         tasks[i].activity = field(line, 360, 14, 282, false);
         lv_obj_set_height(tasks[i].activity, 48);
         tasks[i].elapsed = field(line, 646, 24, 126, false);
         lv_obj_set_style_text_align(tasks[i].elapsed, LV_TEXT_ALIGN_RIGHT, 0);
         if (i) box(line, 28, 0, 744, 1, RULE);
     }
-    box(ci_view, 28, 400, 744, 1, RULE);
-    ci_range = text(ci_view, 28, 429, "", &lv_font_montserrat_18, MUTED);
-    ci_next = box(ci_view, 604, 413, 168, 54, 0x202020);
+    ci_range = text(ci_view, 28, 380, "", &lv_font_montserrat_18, MUTED);
+    ci_next = box(ci_view, 604, 369, 168, 42, 0x202020);
     action(ci_next, next_page, 0);
     lv_obj_center(text(ci_next, 0, 0, "Next  >", &lv_font_montserrat_18, WHITE));
 }
@@ -484,11 +561,14 @@ lv_obj_t *dashboard_start(Dashboard *model, bool demo)
 {
     data = model;
     sample_mode = demo;
+    ci_run_font = lv_font_montserrat_18;
+    ci_run_font.fallback = &middle_dot_font;
     lv_obj_remove_flag(lv_screen_active(), LV_OBJ_FLAG_SCROLLABLE);
     make_table();
     make_detail();
     make_ci();
     make_clock();
+    make_navigation();
     show_view(CLOCK_VIEW);
     lv_timer_create(clock_timer, 16, NULL);
     return table;

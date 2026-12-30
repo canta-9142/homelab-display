@@ -36,6 +36,6 @@ Path("gateway_config.h").write_text(
 #define SERVER_PORT {port}
 #define SERVER_HOST "{ip}:{port}"
 #define NODES_PATH "{path}"
-""" + ('#define CI_PATH "/display/v1/ci"\n' if proxy == "ON" else "")
+""" + ('#define CI_RUN_PATH "/display/v1/ci-run"\n#define CI_PATH "/display/v1/ci"\n' if proxy == "ON" else "")
     + (f"#define NTP_IPV4 {int(IPv4Address(ntp))}UL\n" if ntp else "")
 )

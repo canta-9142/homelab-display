@@ -30,6 +30,7 @@ static char body[CI_BODY_LIMIT];
 static CiSnapshot latest_ci;
 static bool ci_pending;
 static ULONG ci_tick;
+static CiRun pending_run;
 #endif
 static MetricState states[NODE_COUNT][METRIC_COUNT];
 
@@ -132,6 +133,8 @@ static void send_snapshots(ULONG arg)
         uint64_t utc = ntp_utc ? ntp_utc + age : 0;
 #endif
 #ifdef CI_PATH
+        CiRun run = pending_run;
+        pending_run.number = 0;
         static CiSnapshot ci;
         bool send_ci = ci_pending;
         if (send_ci) {
@@ -161,6 +164,13 @@ static void send_snapshots(ULONG arg)
             }
         }
 #ifdef CI_PATH
+        if (run.number) {
+            uint8_t bytes[CI_RUN_WIRE_MAX];
+            size_t len = ci_run_encode(bytes, &run);
+            if (!len || HAL_UART_Transmit(&uart, bytes, len, 100) != HAL_OK) {
+                printf("CI run send failed\r\n");
+            }
+        }
         if (send_ci) {
             static uint8_t bytes[CI_WIRE_MAX];
             size_t len = ci_encode(bytes, &ci);
@@ -281,7 +291,7 @@ static void poll_metrics(ULONG arg)
     printf("N6 gateway: DHCP\r\n");
     ULONG actual, address, mask, last_poll = 0;
 #ifdef CI_PATH
-    ULONG last_ci = 0;
+    ULONG last_ci = 0, last_run = 0;
 #endif
     bool dhcp_started = false, connected = false, down = false;
     for (;;) {
@@ -335,6 +345,20 @@ static void poll_metrics(ULONG arg)
                     ci_pending = true;
                     tx_mutex_put(&lock);
                     printf("CI %s active=%u\r\n", fetch_status_name(status), ci.total);
+                }
+                if (!connected || tx_time_get() - last_run >= 15 * NX_IP_PERIODIC_RATE) {
+                    last_run = tx_time_get();
+                    CiRun run = {0};
+                    size_t size;
+                    FetchStatus status = fetch(CI_RUN_PATH, CI_BODY_LIMIT, &size);
+                    if (status == FETCH_OK) status = forgejo_parse_latest_run(body, size, &run);
+                    if (status == FETCH_OK) {
+                        tx_mutex_get(&lock, TX_WAIT_FOREVER);
+                        pending_run = run;
+                        tx_mutex_put(&lock);
+                    } else {
+                        printf("CI latest fetch: %s\r\n", fetch_status_name(status));
+                    }
                 }
 #endif
                 connected = true;

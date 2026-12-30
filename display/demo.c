@@ -47,6 +47,9 @@ void demo_select(Scenario scenario)
         }
     };
     demo.rx.ci_received_ms = scenario == STALE ? now - CI_STALE_MS : now;
+    demo.rx.ci_run = (CiRun){.number = 427, .status = scenario == NORMAL ? CI_RUN_RUNNING :
+                                              scenario == MISSING ? CI_RUN_FAILURE : CI_RUN_SUCCESS};
+    demo.rx.ci_run_received_ms = now;
     dashboard_render(now);
 
     for (unsigned i = 0; i < 3; ++i) {
@@ -74,12 +77,12 @@ void demo_start(uint64_t utc_ms)
         lv_obj_t *button = buttons[i] = lv_obj_create(screen);
         lv_obj_remove_style_all(button);
         lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(button, 170, 54);
-        lv_obj_set_pos(button, 254 + i * 174, 413);
+        lv_obj_set_size(button, 96, 50);
+        lv_obj_set_pos(button, 246 + i * 102, 10);
         lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
         lv_obj_add_event_cb(button, clicked, LV_EVENT_CLICKED, NULL);
         lv_obj_t *label = lv_label_create(button);
-        lv_obj_set_style_text_font(label, &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(label, &lv_font_montserrat_16, 0);
         lv_label_set_text(label, labels[i]);
         lv_obj_center(label);
     }

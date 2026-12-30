@@ -63,6 +63,17 @@ static void test_time(void)
 int main(void)
 {
     test_time();
+    Receiver latest = {0};
+    uint8_t run_wire[CI_RUN_WIRE_MAX];
+    const CiRun run = {.number = 382, .status = CI_RUN_FAILURE};
+    size_t run_size = ci_run_encode(run_wire, &run);
+    assert(run_size && run_size <= sizeof(run_wire));
+    assert(!feed(&latest, run_wire, run_size, 500));
+    assert(latest.ci_run.number == 382 && latest.ci_run.status == CI_RUN_FAILURE);
+    assert(latest.ci_run_received_ms == 500 && latest.ci_received_ms == 0);
+    run_wire[3] ^= 1;
+    feed(&latest, run_wire, run_size, 900);
+    assert(latest.ci_run_received_ms == 500);
     test_ci();
     uint8_t wire[SNAPSHOT_WIRE_MAX];
     MetricState tx = {0};
