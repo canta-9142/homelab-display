@@ -39,9 +39,15 @@ bool panel_clock_init(void)
 
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
-    // LTDC scans the same RGB565 buffer LVGL writes to.
-    (void)area;
-    (void)pixels;
+    // Rotate each dirty rectangle into the LTDC framebuffer for upside-down mounting.
+    uint16_t *frame = (uint16_t *)LCD_LAYER_0_ADDRESS;
+    const uint16_t *src = (const uint16_t *)pixels;
+    for (int y = area->y1; y <= area->y2; ++y) {
+        uint16_t *row = frame + (SCREEN_HEIGHT - 1 - y) * SCREEN_WIDTH;
+        for (int x = area->x1; x <= area->x2; ++x) {
+            row[SCREEN_WIDTH - 1 - x] = *src++;
+        }
+    }
     lv_display_flush_ready(display);
 }
 
@@ -50,8 +56,8 @@ static void read_touch(lv_indev_t *device, lv_indev_data_t *data)
     (void)device;
     TS_State_t state;
     if (BSP_TS_GetState(0, &state) == BSP_ERROR_NONE && state.TouchDetected) {
-        data->point.x = state.TouchX;
-        data->point.y = state.TouchY;
+        data->point.x = SCREEN_WIDTH - 1 - (int)state.TouchX;
+        data->point.y = SCREEN_HEIGHT - 1 - (int)state.TouchY;
         data->state = LV_INDEV_STATE_PRESSED;
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
@@ -71,7 +77,8 @@ void panel_run(void (*log_message)(const char *message))
     lv_init();
     lv_tick_set_cb(HAL_GetTick);
     lv_display_t *display = lv_display_create(SCREEN_WIDTH, SCREEN_HEIGHT);
-    lv_display_set_buffers(display, frame, NULL, FRAME_BYTES, LV_DISPLAY_RENDER_MODE_DIRECT);
+    static uint16_t lines[32][SCREEN_WIDTH] __attribute__((aligned(4)));
+    lv_display_set_buffers(display, lines, NULL, sizeof(lines), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
 #ifdef U5_LIVE
     if (!receiver_init()) {

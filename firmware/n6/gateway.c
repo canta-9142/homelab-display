@@ -9,9 +9,11 @@
 
 #define FETCH_TICKS (4 * NX_IP_PERIODIC_RATE)
 #define POLL_TICKS (30 * NX_IP_PERIODIC_RATE)
+#define HTTP_POOL_SIZE (3 * (DEFAULT_PAYLOAD_SIZE + sizeof(NX_PACKET)))
 _Static_assert(1000 % TX_TIMER_TICKS_PER_SECOND == 0, "Expected whole milliseconds per tick");
 
 static NX_PACKET_POOL pool;
+static NX_PACKET_POOL http_pool;
 static NX_IP ip;
 static NX_DHCP dhcp;
 static NX_WEB_HTTP_CLIENT client;
@@ -20,8 +22,14 @@ static ULONG ip_stack[Nx_IP_INSTANCE_THREAD_SIZE / sizeof(ULONG)];
 static ULONG arp[DEFAULT_ARP_CACHE_SIZE / sizeof(ULONG)];
 static ULONG worker_stack[3072];
 static TX_THREAD sender;
-static ULONG sender_stack[768];
+static ULONG sender_stack[1536];
 static TX_MUTEX lock;
+static char body[CI_BODY_LIMIT];
+#ifdef CI_PATH
+static CiSnapshot latest_ci;
+static bool ci_pending;
+static ULONG ci_tick;
+#endif
 static MetricState states[NODE_COUNT][METRIC_COUNT];
 
 static uint32_t now_ms(void)
@@ -56,6 +64,16 @@ static void send_snapshots(ULONG arg)
         tx_mutex_get(&lock, TX_WAIT_FOREVER);
         MetricState copy[NODE_COUNT][METRIC_COUNT];
         memcpy(copy, states, sizeof(copy));
+#ifdef CI_PATH
+        static CiSnapshot ci;
+        bool send_ci = ci_pending;
+        if (send_ci) {
+            ci = latest_ci;
+            ci_pending = false;
+            unsigned wait_s = (tx_time_get() - ci_tick) / TX_TIMER_TICKS_PER_SECOND;
+            for (unsigned i = 0; i < ci_count(&ci); ++i) ci.tasks[i].elapsed_s += wait_s;
+        }
+#endif
         tx_mutex_put(&lock);
         uint32_t now = now_ms();
         for (unsigned n = 0; n < NODE_COUNT; ++n) {
@@ -67,6 +85,15 @@ static void send_snapshots(ULONG arg)
                 }
             }
         }
+#ifdef CI_PATH
+        if (send_ci) {
+            static uint8_t bytes[CI_WIRE_MAX];
+            size_t len = ci_encode(bytes, &ci);
+            if (!len || HAL_UART_Transmit(&uart, bytes, len, 500) != HAL_OK) {
+                printf("CI send failed\r\n");
+            }
+        }
+#endif
         tx_thread_sleep(2 * TX_TIMER_TICKS_PER_SECOND);
     }
 }
@@ -80,9 +107,8 @@ static FetchStatus request_error(UINT code)
     return code >= NX_WEB_HTTP_ERROR ? FETCH_HTTP : FETCH_NETWORK;
 }
 
-static FetchStatus receive_body(ULONG start, Readings *readings)
+static FetchStatus receive_body(ULONG start, size_t limit, size_t *size)
 {
-    static char body[PROM_BODY_LIMIT];
     size_t used = 0;
     for (;;) {
         ULONG elapsed = tx_time_get() - start;
@@ -96,7 +122,7 @@ static FetchStatus receive_body(ULONG start, Readings *readings)
         }
         // GET_DONE can carry the final bytes of the body.
         if (packet) {
-            if (packet->nx_packet_length > sizeof(body) - used) {
+            if (packet->nx_packet_length > limit - used) {
                 nx_packet_release(packet);
                 return FETCH_TOO_LARGE;
             }
@@ -109,23 +135,35 @@ static FetchStatus receive_body(ULONG start, Readings *readings)
             used += count;
         }
         if (code == NX_WEB_HTTP_GET_DONE) {
-            return prom_parse(body, used, readings);
+            *size = used;
+            return FETCH_OK;
         }
     }
 }
 
-static FetchStatus fetch(Readings *readings)
+static FetchStatus fetch(char *path, size_t limit, size_t *size)
 {
     NXD_ADDRESS server = {.nxd_ip_version = NX_IP_VERSION_V4, .nxd_ip_address.v4 = SERVER_IPV4};
-    UINT code = nx_web_http_client_create(&client, "Prometheus", &ip, &pool, 4096);
+    // NetX checks the first free packet during client creation. Only this thread
+    // allocates from http_pool, so Ethernet RX cannot take the last one here.
+    ULONG available;
+    if (nx_packet_pool_info_get(&http_pool, NULL, &available, NULL, NULL, NULL) != NX_SUCCESS ||
+        !available) {
+        return FETCH_NETWORK;
+    }
+    UINT code = nx_web_http_client_create(&client, "Prometheus", &ip, &http_pool, 4096);
     if (code != NX_SUCCESS) {
         return request_error(code);
     }
     ULONG start = tx_time_get();
-    code = nx_web_http_client_get_start(&client, &server, SERVER_PORT, NODES_PATH, SERVER_HOST,
+    code = nx_web_http_client_get_start(&client, &server, SERVER_PORT, path, SERVER_HOST,
                                         NULL, NULL, FETCH_TICKS);
-    FetchStatus status = code == NX_SUCCESS ? receive_body(start, readings) : request_error(code);
+    FetchStatus status = code == NX_SUCCESS ? receive_body(start, limit, size) : request_error(code);
     nx_web_http_client_delete(&client);
+    if (status == FETCH_TIMEOUT || status == FETCH_NETWORK) {
+        // The VIP may have moved to another node. Resolve its MAC on the next poll.
+        nx_arp_entry_delete(&ip, SERVER_IPV4);
+    }
     return status;
 }
 
@@ -133,6 +171,13 @@ static void publish(FetchStatus status, const Readings *readings)
 {
     uint32_t now = now_ms();
     tx_mutex_get(&lock, TX_WAIT_FOREVER);
+#ifdef CI_PATH
+    if (!readings) {
+        latest_ci = (CiSnapshot){.status = status};
+        ci_pending = true;
+        ci_tick = tx_time_get();
+    }
+#endif
     for (unsigned n = 0; n < NODE_COUNT; ++n) {
         for (unsigned m = 0; m < METRIC_COUNT; ++m) {
             const Result *item = status == FETCH_OK ? &readings->items[n][m] : NULL;
@@ -160,6 +205,9 @@ static void poll_metrics(ULONG arg)
     (void)arg;
     printf("N6 gateway: DHCP\r\n");
     ULONG actual, address, mask, last_poll = 0;
+#ifdef CI_PATH
+    ULONG last_ci = 0;
+#endif
     bool dhcp_started = false, connected = false, down = false;
     for (;;) {
         if (nx_ip_interface_status_check(&ip, 0, NX_IP_LINK_ENABLED, &actual,
@@ -188,12 +236,30 @@ static void poll_metrics(ULONG arg)
                     if (!connected) {
                         PRINT_IP_ADDRESS(address);
                     }
-                    connected = true;
                     last_poll = tx_time_get();
                     Readings readings = {0};
-                    FetchStatus status = fetch(&readings);
+                    size_t size;
+                    FetchStatus status = fetch(NODES_PATH, PROM_BODY_LIMIT, &size);
+                    if (status == FETCH_OK) status = prom_parse(body, size, &readings);
                     publish(status, &readings);
                 }
+#ifdef CI_PATH
+                if (!connected || tx_time_get() - last_ci >= 5 * NX_IP_PERIODIC_RATE) {
+                    last_ci = tx_time_get();
+                    CiSnapshot ci = {0};
+                    size_t size;
+                    FetchStatus status = fetch(CI_PATH, CI_BODY_LIMIT, &size);
+                    if (status == FETCH_OK) status = prom_parse_ci(body, size, &ci);
+                    ci.status = status;
+                    tx_mutex_get(&lock, TX_WAIT_FOREVER);
+                    latest_ci = ci;
+                    ci_tick = tx_time_get();
+                    ci_pending = true;
+                    tx_mutex_put(&lock);
+                    printf("CI %s active=%u\r\n", fetch_status_name(status), ci.total);
+                }
+#endif
+                connected = true;
             } else {
                 if (connected) {
                     publish(FETCH_NETWORK, NULL);
@@ -213,6 +279,9 @@ UINT MX_NetXDuo_Init(VOID *memory_ptr)
     if (tx_byte_allocate(memory_ptr, &packets, NX_APP_PACKET_POOL_SIZE, TX_NO_WAIT) != TX_SUCCESS ||
         nx_packet_pool_create(&pool, "Packets", DEFAULT_PAYLOAD_SIZE, packets,
                               NX_APP_PACKET_POOL_SIZE) != NX_SUCCESS ||
+        tx_byte_allocate(memory_ptr, &packets, HTTP_POOL_SIZE, TX_NO_WAIT) != TX_SUCCESS ||
+        nx_packet_pool_create(&http_pool, "HTTP", DEFAULT_PAYLOAD_SIZE, packets,
+                              HTTP_POOL_SIZE) != NX_SUCCESS ||
         nx_ip_create(&ip, "Ethernet", 0, 0, &pool, nx_stm32_eth_driver, ip_stack,
                      sizeof(ip_stack), NX_APP_INSTANCE_PRIORITY) != NX_SUCCESS ||
         nx_arp_enable(&ip, arp, sizeof(arp)) != NX_SUCCESS ||

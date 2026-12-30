@@ -11,8 +11,39 @@ static bool feed(Receiver *rx, const uint8_t *bytes, size_t size, uint32_t tick)
     return accepted;
 }
 
+static void test_ci(void)
+{
+    Receiver rx = {0};
+    CiSnapshot ci = {.status = FETCH_OK, .total = CI_LIMIT + 1};
+    for (unsigned i = 0; i < CI_LIMIT; ++i) {
+        ci.tasks[i] = (CiTask){125, 126 + i, 1, "job", "build", "hello}~"};
+    }
+    uint8_t wire[CI_WIRE_MAX];
+    size_t n = ci_encode(wire, &ci);
+    assert(n && n <= sizeof(wire));
+    feed(&rx, wire, n / 2, 10);
+    assert(rx.ci.status == FETCH_PENDING);
+    feed(&rx, wire, n, 20);
+    assert(rx.ci_received_ms == 20 && rx.ci.total == CI_LIMIT + 1);
+    assert(!rx.channels[0][0].received);
+    assert(!strcmp(rx.ci.tasks[CI_LIMIT - 1].activity, "hello}~"));
+    assert(rx.ci.tasks[0].elapsed_s == 126 && rx.ci.tasks[0].run == 125);
+    wire[30] ^= 4;
+    feed(&rx, wire, n, 30);
+    assert(rx.ci_received_ms == 20);
+    ci.status = FETCH_NETWORK;
+    assert(!ci_encode(wire, &ci));
+    ci.total = 0;
+    feed(&rx, wire, ci_encode(wire, &ci), 40);
+    assert(rx.ci.status == FETCH_NETWORK && !rx.ci.total);
+    ci.status = FETCH_OK;
+    feed(&rx, wire, ci_encode(wire, &ci), 50);
+    assert(rx.ci.status == FETCH_OK && !rx.ci.total && rx.ci_received_ms == 50);
+}
+
 int main(void)
 {
+    test_ci();
     uint8_t wire[SNAPSHOT_WIRE_MAX];
     MetricState tx = {0};
     Receiver rx = {0};

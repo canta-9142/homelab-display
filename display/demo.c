@@ -36,6 +36,17 @@ void demo_select(Scenario scenario)
             if (scenario == STALE && n == 1) metric_update(s, now, FETCH_TIMEOUT, NULL);
         }
     }
+    demo.rx.ci = (CiSnapshot){
+        .status = FETCH_OK, .total = scenario == MISSING ? 0 : 5,
+        .tasks = {
+            {427, 477, 1, "build-and-publish", "job", "build-and-publish"},
+            {427, 412, 1, "build-and-publish", "nix", "nix flake check"},
+            {427, 122, 1, "build-and-publish", "build", "nixos-system-rock3b.drv"},
+            {427, 83, 1, "build-and-publish", "build", "linux-6.18.22.drv"},
+            {427, 7, 1, "build-and-publish", "transfer", "transfer"},
+        }
+    };
+    demo.rx.ci_received_ms = scenario == STALE ? now - CI_STALE_MS : now;
     dashboard_render(now);
 
     for (unsigned i = 0; i < 3; ++i) {
@@ -56,16 +67,8 @@ static void clicked(lv_event_t *event)
 
 void demo_start(void)
 {
-    lv_obj_t *screen = lv_screen_active();
-    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x101010), 0);
-    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    lv_obj_t *screen = dashboard_start(&demo, true);
     static const char *const labels[] = {"Normal", "Missing", "Stale"};
-    lv_obj_t *caption = lv_label_create(screen);
-    lv_label_set_text(caption, "Tap a node");
-    lv_obj_set_pos(caption, 28, 430);
-    lv_obj_set_style_text_font(caption, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(caption, lv_color_hex(0xb5b5b5), 0);
     for (int i = 0; i < 3; ++i) {
         lv_obj_t *button = buttons[i] = lv_obj_create(screen);
         lv_obj_remove_style_all(button);
@@ -79,6 +82,5 @@ void demo_start(void)
         lv_label_set_text(label, labels[i]);
         lv_obj_center(label);
     }
-    dashboard_start(&demo, true);
     demo_select(NORMAL);
 }

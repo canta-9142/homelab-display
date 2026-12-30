@@ -35,8 +35,16 @@ static void click(int x, int y, bool down)
     lv_indev_read(pointer);
 }
 
+static void tap(int x, int y)
+{
+    click(x, y, true);
+    click(x, y, false);
+    lv_refr_now(NULL);
+}
+
 static int snapshots(void)
 {
+    const char *ci_files[] = {"ci.bmp", "idle.bmp", "ci-stale.bmp"};
     const char *files[] = {"normal.bmp", "missing.bmp", "stale.bmp"};
     for (unsigned i = 0; i < 3; ++i) {
         lv_refr_now(NULL);
@@ -47,6 +55,14 @@ static int snapshots(void)
             fprintf(stderr, "Failed to render %s: %s\n", files[i], SDL_GetError());
             return 1;
         }
+        tap(126, 440);
+        if (dashboard_selection() != CI_VIEW || SDL_SaveBMP(frame, ci_files[i])) return 1;
+        if (i == NORMAL) {
+            tap(688, 440);
+            if (SDL_SaveBMP(frame, "ci-next.bmp")) return 1;
+        }
+        tap(83, 36);
+        if (dashboard_selection() != OVERVIEW) return 1;
     }
     click(339, 440, true);
     click(339, 440, false);
@@ -99,7 +115,32 @@ static int live_snapshots(void)
             return 1;
         }
     }
-    return 0;
+    tap(126, 440);
+    if (dashboard_selection() != CI_VIEW) return 1;
+    CiSnapshot ci = {.status = FETCH_HTTP};
+    uint8_t wire[CI_WIRE_MAX];
+    size_t len = ci_encode(wire, &ci);
+    for (size_t i = 0; i < len; ++i) snapshot_feed(&model.rx, wire[i], 93000);
+    dashboard_render(93000);
+    lv_refr_now(NULL);
+    if (SDL_SaveBMP(frame, "ci-unavailable.bmp")) return 1;
+    ci.status = FETCH_OK;
+    ci.total = 23;
+    for (unsigned i = 0; i < CI_LIMIT; ++i) {
+        ci.tasks[i] = (CiTask){427, 3601 - i, 1, "build-and-publish", "build",
+                               "a-very-long-derivation-name-that-needs-more-than-one-line.drv"};
+    }
+    len = ci_encode(wire, &ci);
+    for (size_t i = 0; i < len; ++i) snapshot_feed(&model.rx, wire[i], 98000);
+    dashboard_render(99000);
+    lv_refr_now(NULL);
+    tap(688, 440);
+    tap(688, 440);
+    if (SDL_SaveBMP(frame, "ci-limit.bmp")) return 1;
+    dashboard_render(98000 + CI_STALE_MS);
+    lv_refr_now(NULL);
+    tap(83, 36);
+    return dashboard_selection() != OVERVIEW;
 }
 
 static int run(void)

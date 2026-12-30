@@ -3,7 +3,7 @@
 
 // Version 1, CPU and memory in hundredths of one percent. All integers are little endian.
 // A flag on each end allows a fresh packet to follow a truncated one.
-enum { FLAG = 0x7e, ESC = 0x7d, VERSION = 1, CPU_PERCENT = 1, MEMORY_PERCENT = 2, ID_OFFSET = 26 };
+enum { FLAG = 0x7e, ESC = 0x7d, VERSION = 1, CPU_PERCENT = 1, MEMORY_PERCENT = 2, CI = 3, ID_OFFSET = 26 };
 
 static uint16_t crc16(const uint8_t *p, size_t len)
 {
@@ -34,6 +34,23 @@ static uint64_t get(const uint8_t *p, unsigned size)
     return value;
 }
 
+static size_t frame_encode(uint8_t *out, uint8_t *p, size_t end)
+{
+    put(p + end, crc16(p, end), 2);
+    size_t used = 0;
+    out[used++] = FLAG;
+    for (size_t i = 0; i < end + 2; ++i) {
+        if (p[i] == FLAG || p[i] == ESC) {
+            out[used++] = ESC;
+            out[used++] = p[i] ^ 0x20;
+        } else {
+            out[used++] = p[i];
+        }
+    }
+    out[used++] = FLAG;
+    return used;
+}
+
 size_t snapshot_encode(uint8_t out[SNAPSHOT_WIRE_MAX], const char *node, Metric metric,
                        const MetricState *state, uint32_t now)
 {
@@ -50,30 +67,74 @@ size_t snapshot_encode(uint8_t out[SNAPSHOT_WIRE_MAX], const char *node, Metric 
     }
     memcpy(p + ID_OFFSET, node, length);
     size_t end = ID_OFFSET + length;
-    put(p + end, crc16(p, end), 2);
-    size_t used = 0;
-    out[used++] = FLAG;
-    for (size_t i = 0; i < end + 2; ++i) {
-        if (p[i] == FLAG || p[i] == ESC) {
-            out[used++] = ESC;
-            out[used++] = p[i] ^ 0x20;
-        } else {
-            out[used++] = p[i];
-        }
+    return frame_encode(out, p, end);
+}
+
+// A single CRC covers the total and all visible tasks. Never mix two polls.
+size_t ci_encode(uint8_t out[CI_WIRE_MAX], const CiSnapshot *ci)
+{
+    if ((unsigned)ci->status > FETCH_TOO_LARGE || (ci->status != FETCH_OK && ci->total)) {
+        return 0;
     }
-    out[used++] = FLAG;
-    return used;
+    uint8_t p[CI_BYTES] = {VERSION, CI, ci->status};
+    put(p + 3, ci->total, 2);
+    size_t end = 5;
+    for (unsigned i = 0; i < ci_count(ci); ++i) {
+        const CiTask *t = &ci->tasks[i];
+        put(p + end, t->run, 4);
+        put(p + end + 4, t->elapsed_s, 4);
+        put(p + end + 8, t->attempt, 2);
+        end += 10;
+        memcpy(p + end, t->job, sizeof(t->job));
+        end += sizeof(t->job);
+        memcpy(p + end, t->kind, sizeof(t->kind));
+        end += sizeof(t->kind);
+        memcpy(p + end, t->activity, sizeof(t->activity));
+        end += sizeof(t->activity);
+    }
+    return frame_encode(out, p, end);
+}
+
+static void accept_ci(Receiver *rx, size_t end, uint32_t now)
+{
+    const uint8_t *p = rx->bytes;
+    if (end < 5) return;
+    CiSnapshot ci = {.status = p[2], .total = get(p + 3, 2)};
+    if (end != 5 + ci_count(&ci) * CI_TASK_BYTES || (ci.status != FETCH_OK && ci.total)) return;
+    p += 5;
+    for (unsigned i = 0; i < ci_count(&ci); ++i) {
+        CiTask *t = &ci.tasks[i];
+        t->run = get(p, 4);
+        t->elapsed_s = get(p + 4, 4);
+        t->attempt = get(p + 8, 2);
+        p += 10;
+        memcpy(t->job, p, sizeof(t->job));
+        p += sizeof(t->job);
+        memcpy(t->kind, p, sizeof(t->kind));
+        p += sizeof(t->kind);
+        memcpy(t->activity, p, sizeof(t->activity));
+        p += sizeof(t->activity);
+        if (t->job[sizeof(t->job) - 1] || t->kind[sizeof(t->kind) - 1] ||
+            t->activity[sizeof(t->activity) - 1]) return;
+    }
+    rx->ci = ci;
+    rx->ci_received_ms = now;
 }
 
 static Channel *accept_frame(Receiver *rx, uint32_t now)
 {
     const uint8_t *p = rx->bytes;
-    if (rx->used <= ID_OFFSET + 2) {
+    if (rx->used < 5) return NULL;
+    size_t end = rx->used - 2;
+    if (get(p + end, 2) != crc16(p, end) || p[0] != VERSION || p[2] > FETCH_TOO_LARGE) {
         return NULL;
     }
-    size_t end = rx->used - 2;
-    if (get(p + end, 2) != crc16(p, end) || p[0] != VERSION ||
-        (p[1] != CPU_PERCENT && p[1] != MEMORY_PERCENT) || p[2] > FETCH_TOO_LARGE ||
+    if (p[1] == CI) {
+        accept_ci(rx, end, now);
+        return NULL;
+    }
+    if (end <= ID_OFFSET || rx->used > SNAPSHOT_BYTES ||
+        (p[1] != CPU_PERCENT && p[1] != MEMORY_PERCENT) ||
         p[3] > 1 || (!p[3] && p[2] == FETCH_OK)) {
         return NULL;
     }

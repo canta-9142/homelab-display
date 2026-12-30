@@ -45,7 +45,13 @@ static Dashboard *data;
 static lv_obj_t *table, *detail, *link, *brightness_label, *title;
 static lv_obj_t *graphs[METRIC_COUNT], *numbers[METRIC_COUNT], *ages[METRIC_COUNT];
 static Row rows[NODE_COUNT];
-static int selected = -1;
+static int selected = OVERVIEW;
+enum { PER_PAGE = 4 };
+static struct {
+    lv_obj_t *line, *run, *attempt, *job, *kind, *activity, *elapsed;
+} tasks[PER_PAGE];
+static lv_obj_t *ci_view, *ci_button, *ci_message, *ci_summary, *ci_range, *ci_next;
+static unsigned page;
 static uint32_t tick;
 static bool sample_mode;
 static unsigned brightness = 80;
@@ -165,6 +171,53 @@ static void draw_graph(lv_event_t *event)
     }
 }
 
+static void render_ci(void)
+{
+    const CiSnapshot *ci = &data->rx.ci;
+    uint32_t age = tick - data->rx.ci_received_ms;
+    const char *state = ci->status == FETCH_PENDING ? "Waiting" :
+                        ci->status != FETCH_OK ? "Unavailable" :
+                        age >= CI_STALE_MS ? "Stale" : NULL;
+    if (selected == OVERVIEW) {
+        if (state || !ci->total) {
+            lv_label_set_text_fmt(ci_button, "Nix CI    %s   >", state ? state : "Idle");
+        } else {
+            lv_label_set_text_fmt(ci_button, "Nix CI    %u active   >", ci->total);
+        }
+        return;
+    }
+    unsigned count = state ? 0 : ci_count(ci);
+    if (page * PER_PAGE >= count) page = 0;
+    unsigned first = page * PER_PAGE;
+    unsigned end = LV_MIN(first + PER_PAGE, count);
+    lv_obj_set_flag(ci_next, LV_OBJ_FLAG_HIDDEN, count <= PER_PAGE);
+    lv_obj_set_flag(ci_message, LV_OBJ_FLAG_HIDDEN, count > 0);
+    if (count) {
+        lv_label_set_text_fmt(ci_summary, "%u active", ci->total);
+        lv_label_set_text_fmt(ci_range, "%u-%u of %u%s", first + 1, end, ci->total,
+                              ci->total > CI_LIMIT ? "     /     Longest 12 shown" : "");
+    } else {
+        lv_label_set_text(ci_summary, state ? state : "Idle");
+        lv_label_set_text(ci_message, !state ? "No running CI" :
+                          ci->status == FETCH_PENDING ? "Waiting for CI data" :
+                          ci->status == FETCH_OK ? "CI updates stopped" : "CI data unavailable");
+        lv_label_set_text(ci_range, state ? "" : "All caught up");
+    }
+    for (unsigned i = 0; i < PER_PAGE; ++i) {
+        lv_obj_set_flag(tasks[i].line, LV_OBJ_FLAG_HIDDEN, first + i >= end);
+        if (first + i >= end) continue;
+        const CiTask *t = &ci->tasks[first + i];
+        unsigned seconds = t->elapsed_s + age / 1000;
+        lv_label_set_text_fmt(tasks[i].run, "#%u", (unsigned)t->run);
+        lv_label_set_text_fmt(tasks[i].attempt, "Try %u", t->attempt);
+        lv_label_set_text(tasks[i].job, t->job);
+        lv_label_set_text(tasks[i].kind, t->kind);
+        lv_label_set_text(tasks[i].activity, t->activity);
+        lv_label_set_text_fmt(tasks[i].elapsed, "%02u:%02u:%02u", seconds / 3600,
+                              seconds / 60 % 60, seconds % 60);
+    }
+}
+
 void dashboard_render(uint32_t now)
 {
     tick = now;
@@ -176,9 +229,11 @@ void dashboard_render(uint32_t now)
             received += c->received;
             history_add(&data->history[n][m], &c->state);
         }
-        if (selected < 0) update_row(n);
+        if (selected == OVERVIEW) update_row(n);
     }
-    if (selected < 0) {
+    if (selected < 0) render_ci();
+    if (selected == CI_VIEW) return;
+    if (selected == OVERVIEW) {
         lv_label_set_text(link, sample_mode ? "Sample data" :
                           online == NODE_COUNT * METRIC_COUNT ? "UART connected" :
                           online ? "UART partial" : received ? "UART lost" : "Waiting for UART");
@@ -201,14 +256,11 @@ void dashboard_render(uint32_t now)
 static void navigate(lv_event_t *event)
 {
     selected = (intptr_t)lv_event_get_user_data(event);
-    if (selected >= 0) {
-        lv_label_set_text(title, nodes[selected].name);
-        lv_obj_add_flag(table, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(detail, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(detail, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(table, LV_OBJ_FLAG_HIDDEN);
-    }
+    page = 0;
+    lv_obj_set_flag(table, LV_OBJ_FLAG_HIDDEN, selected != OVERVIEW);
+    lv_obj_set_flag(detail, LV_OBJ_FLAG_HIDDEN, selected < 0);
+    lv_obj_set_flag(ci_view, LV_OBJ_FLAG_HIDDEN, selected != CI_VIEW);
+    if (selected >= 0) lv_label_set_text(title, nodes[selected].name);
     dashboard_render(tick);
 }
 
@@ -227,7 +279,7 @@ static void action(lv_obj_t *obj, lv_event_cb_t cb, int index)
 
 static void make_table(void)
 {
-    table = box(lv_screen_active(), 0, 0, SCREEN_WIDTH, sample_mode ? 400 : SCREEN_HEIGHT, BG);
+    table = box(lv_screen_active(), 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, BG);
     for (int i = 0; i < 3; ++i) {
         box(table, 28 + 9 * i, 38 - 7 * i, 6, 10 + 7 * i, WHITE);
     }
@@ -254,9 +306,12 @@ static void make_table(void)
         rows[n].age = text(row, 620, 47, "", &lv_font_montserrat_16, MUTED);
         text(row, 760, 33, ">", &lv_font_montserrat_18, MUTED);
     }
+    box(table, 28, 400, 744, 1, RULE);
+    lv_obj_t *ci = box(table, 28, 413, sample_mode ? 212 : 252, 54, 0x202020);
+    action(ci, navigate, CI_VIEW);
+    ci_button = text(ci, 0, 0, "", &lv_font_montserrat_18, WHITE);
+    lv_obj_center(ci_button);
     if (!sample_mode) {
-        box(table, 28, 400, 744, 1, RULE);
-        text(table, 28, 430, "Tap a node for 15 min history", &lv_font_montserrat_16, MUTED);
         lv_obj_t *button = box(table, 554, 413, 218, 54, 0x202020);
         action(button, cycle_brightness, 0);
         brightness_label = text(button, 0, 0, "Brightness  80%", &lv_font_montserrat_18, WHITE);
@@ -290,11 +345,66 @@ static void make_detail(void)
     text(detail, 729, 446, "Now", &lv_font_montserrat_16, MUTED);
 }
 
-void dashboard_start(Dashboard *model, bool demo)
+static void next_page(lv_event_t *event)
+{
+    (void)event;
+    ++page;
+    render_ci();
+}
+
+static lv_obj_t *field(lv_obj_t *parent, int x, int y, int width, bool muted)
+{
+    lv_obj_t *label = text(parent, x, y, "", muted ? &lv_font_montserrat_16 : &lv_font_montserrat_18,
+                           muted ? MUTED : WHITE);
+    lv_obj_set_size(label, width, 25);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    return label;
+}
+
+static void make_ci(void)
+{
+    ci_view = box(lv_screen_active(), 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, BG);
+    lv_obj_add_flag(ci_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *back = box(ci_view, 24, 13, 120, 54, 0x202020);
+    action(back, navigate, OVERVIEW);
+    lv_obj_center(text(back, 0, 0, "<  Back", &lv_font_montserrat_18, WHITE));
+    text(ci_view, 166, 22, "Nix CI", &lv_font_montserrat_28, WHITE);
+    ci_summary = text(ci_view, 0, 0, "", &lv_font_montserrat_18, MUTED);
+    lv_obj_align(ci_summary, LV_ALIGN_TOP_RIGHT, -28, 29);
+    text(ci_view, 28, 80, "RUN", &lv_font_montserrat_16, MUTED);
+    text(ci_view, 146, 80, "JOB / TYPE", &lv_font_montserrat_16, MUTED);
+    text(ci_view, 360, 80, "ACTIVITY", &lv_font_montserrat_16, MUTED);
+    text(ci_view, 688, 80, "ELAPSED", &lv_font_montserrat_16, MUTED);
+    box(ci_view, 28, 112, 744, 1, RULE);
+    ci_message = text(ci_view, 0, 0, "", &lv_font_montserrat_24, MUTED);
+    lv_obj_center(ci_message);
+    for (unsigned i = 0; i < PER_PAGE; ++i) {
+        lv_obj_t *line = box(ci_view, 0, 113 + 72 * i, SCREEN_WIDTH, 71, BG);
+        tasks[i].line = line;
+        tasks[i].run = field(line, 28, 10, 110, false);
+        tasks[i].attempt = field(line, 28, 39, 110, true);
+        tasks[i].job = field(line, 146, 10, 202, false);
+        tasks[i].kind = field(line, 146, 39, 202, true);
+        tasks[i].activity = field(line, 360, 14, 282, false);
+        lv_obj_set_height(tasks[i].activity, 48);
+        tasks[i].elapsed = field(line, 646, 24, 126, false);
+        lv_obj_set_style_text_align(tasks[i].elapsed, LV_TEXT_ALIGN_RIGHT, 0);
+        if (i) box(line, 28, 0, 744, 1, RULE);
+    }
+    box(ci_view, 28, 400, 744, 1, RULE);
+    ci_range = text(ci_view, 28, 429, "", &lv_font_montserrat_18, MUTED);
+    ci_next = box(ci_view, 604, 413, 168, 54, 0x202020);
+    action(ci_next, next_page, 0);
+    lv_obj_center(text(ci_next, 0, 0, "Next  >", &lv_font_montserrat_18, WHITE));
+}
+
+lv_obj_t *dashboard_start(Dashboard *model, bool demo)
 {
     data = model;
     sample_mode = demo;
     lv_obj_remove_flag(lv_screen_active(), LV_OBJ_FLAG_SCROLLABLE);
     make_table();
     make_detail();
+    make_ci();
+    return table;
 }

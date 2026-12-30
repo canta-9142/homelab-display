@@ -27,8 +27,50 @@ static FetchStatus parse(const char *body, MetricSample *out)
     return result.status;
 }
 
+#define TOTAL(n) "{\"metric\":{},\"value\":[123,\"" n "\"]}"
+#define ACTIVITY(name, n) "{\"metric\":{\"run_number\":\"427\",\"ci_job\":\"build-and-publish\"," \
+                          "\"attempt\":\"2\",\"kind\":\"build\",\"activity\":\"" name \
+                          "\"},\"value\":[123,\"" n "\"]}"
+#define STORE "/nix/store/0123456789abcdef0123456789abcdef-"
+#define TASK(n) ACTIVITY(STORE "linux-6.18.22.drv", n)
+#define CI_PARSE(json) prom_parse_ci(json, sizeof(json) - 1, &ci)
+
+static void test_ci(void)
+{
+    CiSnapshot ci;
+    assert(CI_PARSE(VECTOR("")) == FETCH_EMPTY);
+    assert(CI_PARSE(VECTOR(TOTAL("0"))) == FETCH_OK && ci.total == 0);
+    assert(CI_PARSE(VECTOR(TASK("2.1") "," TASK("123.9") "," TOTAL("2"))) == FETCH_OK);
+    const CiTask *t = ci.tasks;
+    assert(ci.total == 2 && t->run == 427 && t->attempt == 2 && t->elapsed_s == 123);
+    assert(!strcmp(t->activity, "linux-6.18.22") && !strcmp(t->job, "build-and-publish"));
+    assert(ci.tasks[1].elapsed_s == 2);
+    assert(CI_PARSE(VECTOR(TOTAL("2") "," TASK("1"))) == FETCH_INVALID);
+    assert(CI_PARSE(VECTOR(TOTAL("0") "," TOTAL("0"))) == FETCH_INVALID);
+    assert(CI_PARSE(VECTOR(TOTAL("1") "," TASK("NaN"))) == FETCH_INVALID);
+    assert(CI_PARSE(VECTOR(TOTAL("1") "," TASK("-1"))) == FETCH_INVALID);
+    assert(CI_PARSE(VECTOR(TASK("3"))) == FETCH_INVALID);
+    assert(CI_PARSE(VECTOR(TOTAL("65536"))) == FETCH_INVALID);
+    assert(CI_PARSE(VECTOR(TOTAL("1.5"))) == FETCH_INVALID);
+    assert(CI_PARSE(VECTOR(CPU)) == FETCH_INVALID);
+    assert(prom_parse_ci("", CI_BODY_LIMIT + 1, &ci) == FETCH_TOO_LARGE);
+    assert(ci.total == 2);
+    assert(CI_PARSE(VECTOR(TOTAL("4") "," ACTIVITY("foo-bar-1.2.drv", "4") ","
+                           ACTIVITY(STORE "pkg-1.0", "3") "," ACTIVITY("a.drv.log", "2") ","
+                           ACTIVITY("nix build", "1"))) == FETCH_OK);
+    assert(!strcmp(ci.tasks[0].activity, "foo-bar-1.2"));
+    assert(!strcmp(ci.tasks[1].activity, "pkg-1.0"));
+    assert(!strcmp(ci.tasks[2].activity, "a.drv.log"));
+    assert(!strcmp(ci.tasks[3].activity, "nix build"));
+#define FOUR_TASKS TASK("1") "," TASK("2") "," TASK("3") "," TASK("4")
+    assert(CI_PARSE(VECTOR(TOTAL("23") "," FOUR_TASKS "," FOUR_TASKS "," FOUR_TASKS)) == FETCH_OK);
+    assert(ci.total == 23 && ci_count(&ci) == CI_LIMIT && ci.tasks[0].elapsed_s == 4);
+    assert(CI_PARSE(VECTOR(TOTAL("13") "," FOUR_TASKS "," FOUR_TASKS "," FOUR_TASKS "," TASK("5"))) == FETCH_INVALID);
+}
+
 int main(void)
 {
+    test_ci();
     MetricSample sample;
     MetricState state = {0};
     assert(state.status == FETCH_PENDING && !state.has_sample);

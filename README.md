@@ -2,13 +2,17 @@
 
 自宅サーバーの様子を、Grafanaを開かずにひと目で確認できる5インチの常設ディスプレイ。既存のPrometheusから読み取った値を、2枚のSTM32ボードで1台の表示端末として描画する。
 
-**現在地**　[Phase 4](docs/roadmap.md) で3台の CPU・メモリ使用率と直近15分の推移を実装した。N6 は ROCK 3B の固定エンドポイントから取得し、U5 は UART で受信した実測値を表示する。表示の目的と範囲は [コンセプト](docs/concept.md) を参照。
+**現在地**　3台の CPU・メモリ使用率、直近15分の推移、実行中の Nix CI を表示する。[ロードマップ](docs/roadmap.md) に進捗をまとめている。N6 は Prometheus の VIP 経由でデータを取得し、U5 は UART で受信した実測値を表示する。表示の目的と範囲は [コンセプト](docs/concept.md) を参照。
 
 ## 実データ画面
 
 N6 の [gateway](firmware/n6/gateway.c) が約30秒ごとに3台分をまとめて照会し、別スレッドが約2秒ごとに最新の6項目を送る。U5 は [USART2 の受信割り込み](firmware/u5/receiver.c) でデータを蓄え、有効なフレームの値だけを反映する。CPU とメモリは独立して取得状態と観測時刻を保持する。
 
 一覧で行をタップすると、CPU とメモリの詳細が開く。`Back` で一覧に戻る。グラフは過去15分、縦軸は 0〜100%。[履歴](display/history.c) は指標ごとに最大31点を RAM に保持し、同じ観測時刻の再送は追加しない。45秒を超える間隔は線を切る。再起動後は新しく届いたデータから履歴を作る。`Brightness` は20〜100%を20%刻みで切り替え、起動時は80%になる。
+
+左下の `Nix CI` で、実行番号、試行回数、ジョブ名、種別、処理名、経過時間を確認できる。件数はジョブ本体や並列ビルドを含む処理の総数。同じジョブの処理も別々に数える。N6 が処理名から `/nix/store/<ハッシュ>-` と末尾の `.drv` を取り除き、`linux-6.18.22` のように表示する。経過時間が長い順に最大12件を4件ずつ表示し、`Next` でページを循環する。
+
+U5 は設置方向に合わせて画面とタッチ座標を180度回転する。Linux シミュレータは通常の向きで表示する。
 
 | 信号 | [N6](https://www.st.com/resource/en/user_manual/um3417-stm32n6-nucleo144-board-mb1940-stmicroelectronics.pdf#page=32) | [U5](https://www.st.com/resource/en/user_manual/um3223-discovery-kit-with-stm32u5g9zj-mcu-stmicroelectronics.pdf#page=24) |
 |---|---|---|
@@ -31,6 +35,8 @@ nix develop path:.#build --command bash -ec '
 [共通のフレーム処理](common/snapshot.c) はバージョン、指標と単位（CPU またはメモリ使用率の 0.01% 刻み）、取得状態、値の有無、値、評価・観測時刻、経過時間、ノード識別子を送受信する。数値はリトルエンディアン。CRC-16/CCITT-FALSE を付け、境界の `0x7e` とエスケープの `0x7d` は本文中でエスケープする。途中からの受信や破損時は次の完全なフレームで復帰する。
 
 指標ごとに有効なフレームが6.5秒途切れると通信途絶として扱う。元の観測から90秒以上経過すると `Stale` を表示する。取得失敗中も前回値を保持し、同じ観測時刻の再受信で経過時間を巻き戻さない。初回取得前は `--` と表示する。一覧の経過時間は取得済みの指標のうち古い方を示す。
+
+CI は約5秒ごとに照会し、総数と表示対象の処理を1フレームで送る。Grafana の「実行中の CI」と同じく、直近30秒以内にハートビートがある処理を対象とする。`Waiting` は初回受信前、`Idle` は取得成功で0件、`Unavailable` は取得失敗、`Stale` は最後の成功フレームから15秒以上更新がない状態を示す。
 
 ## サンプル画面
 
@@ -58,7 +64,7 @@ nix develop path:.#build --command bash -ec '
 '
 ```
 
-書き込み用イメージは `build/panel/u5.bin`。STM32CubeU5 の DK2 用 BSP で LTDC と GT911 を初期化する。フレームバッファは `0x200C0000` から 768,000 バイトを使い、スタックとアプリケーションのデータはその下の 768 KiB に収める。実機で正常画面の全画素が Linux 版と一致し、タッチでの切り替えを USART1（115200 8N1）でも確認した。
+書き込み用イメージは `build/panel/u5.bin`。STM32CubeU5 の DK2 用 BSP で LTDC と GT911 を初期化する。フレームバッファは `0x200C0000` から 768,000 バイトを使い、スタックとアプリケーションのデータはその下の 768 KiB に収める。LVGL の描画結果を32行分のバッファから回転してフレームバッファに転送する。
 
 ## U5 のビルド
 
@@ -151,22 +157,22 @@ Phase 1 のイメージは 81,600 バイトで、消去対象は先頭 2 セク�
 
 ### 常設版
 
-ROCK 3B の Caddy が `GET /display/v1/nodes` に対して固定クエリを実行する。設定は別リポジトリ `nixos-config` の `hosts/rock3b/monitoring.nix` にある。Prometheus は localhost 限定のまま、N6 からの通信を LAN アドレスと MAC アドレスで制限している。N6 の DHCP リースが別の IP に変わると取得できない。平文 HTTP のため信頼できる LAN 内で使用する。
+Prometheus の VIP（`192.168.11.235:9092`）を持つノードの Caddy が `GET /display/v1/nodes` と `GET /display/v1/ci` に対してそれぞれ固定クエリを実行する。設定は別リポジトリ `nixos-config` の `modules/system/server/prometheus.nix` と `modules/system/server/ha/prometheus.nix` にある。Prometheus は localhost 限定のまま、N6 からの通信を LAN アドレスと MAC アドレスで制限している。N6 の DHCP 予約は `192.168.11.151`（`00:80:e0:00:10:00`）。平文 HTTP のため信頼できる LAN 内で使用する。
 
 ```sh
 nix develop path:.#n6 --command cmake -S firmware/n6 -B build/standalone \
-  -DCMAKE_BUILD_TYPE=MinSizeRel -DPROMETHEUS_IPV4="${ROCK3B_IP:?}" \
+  -DCMAKE_BUILD_TYPE=MinSizeRel -DPROMETHEUS_IPV4=192.168.11.235 \
   -DPROMETHEUS_PORT=9092 -DDISPLAY_PROXY=ON
 nix develop path:.#n6 --command cmake --build build/standalone
 nix develop path:.#n6 --command python3 firmware/n6/boot_image.py \
   build/standalone/n6-gateway.bin build/standalone/n6-gateway-boot.bin
 ```
 
-RAM 実行用は `n6-gateway.bin`、外部 Flash 用は `n6-gateway-boot.bin`。後者は上の [外部 Flash 起動](#n6-の外部-flash-起動)と同じローダー、アドレスを使用する。検証時は 98,976 バイトの書き込みと読み戻しが一致した。
+RAM 実行用は `n6-gateway.bin`、外部 Flash 用は `n6-gateway-boot.bin`。後者は上の [外部 Flash 起動](#n6-の外部-flash-起動)と同じローダー、アドレスを使用する。検証時は 101,536 バイトの書き込みと読み戻しが一致した。
 
 ### Prometheus 直接接続・開発用中継
 
-`PROMETHEUS_IPV4` を指定すると [gateway.c](firmware/n6/gateway.c) が組み込まれる。`DISPLAY_PROXY=OFF`（既定）では Prometheus の HTTP API に直接接続する。標準ポートは 9090、`PROMETHEUS_JOB` は既定で `node`。生成した GET パスは `build/gateway/nodes.path` に出力する。
+`PROMETHEUS_IPV4` を指定すると [gateway.c](firmware/n6/gateway.c) が組み込まれる。`DISPLAY_PROXY=OFF`（既定）では Prometheus の HTTP API に直接接続し、ノードの指標だけを取得する。CI 画面のデータ取得は `DISPLAY_PROXY=ON` の常設版で有効になる。標準ポートは 9090、`PROMETHEUS_JOB` は既定で `node`。生成した GET パスは `build/gateway/nodes.path` に出力する。
 
 ```sh
 nix develop path:.#n6 --command cmake -S firmware/n6 -B build/gateway \
@@ -205,7 +211,7 @@ nix develop path:. --command python3 tests/relay.py \
 
 ```mermaid
 flowchart LR
-    P["既存のPrometheus"] --> C["ROCK 3B の Caddy"]
+    P["既存のPrometheus"] --> C["Prometheus VIP の Caddy"]
     C -->|"固定クエリの応答"| N["NUCLEO-N657X0-Q"]
     N -->|"UART"| U["STM32U5G9J-DK2"]
     U --> L["800×480 タッチ画面"]

@@ -36,5 +36,5 @@ Path("gateway_config.h").write_text(
 #define SERVER_PORT {port}
 #define SERVER_HOST "{ip}:{port}"
 #define NODES_PATH "{path}"
-"""
+""" + ('#define CI_PATH "/display/v1/ci"\n' if proxy == "ON" else "")
 )

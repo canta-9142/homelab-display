@@ -22,6 +22,29 @@ typedef enum {
     FETCH_TOO_LARGE,
 } FetchStatus;
 
+#define CI_LIMIT 12
+#define CI_JOB_BYTES 32
+#define CI_KIND_BYTES 16
+#define CI_ACTIVITY_BYTES 80
+#define CI_STALE_MS 15000U
+
+typedef struct {
+    uint32_t run, elapsed_s;
+    uint16_t attempt;
+    char job[CI_JOB_BYTES], kind[CI_KIND_BYTES], activity[CI_ACTIVITY_BYTES];
+} CiTask;
+
+typedef struct {
+    FetchStatus status;
+    uint16_t total;
+    CiTask tasks[CI_LIMIT];
+} CiSnapshot;
+
+static inline unsigned ci_count(const CiSnapshot *ci)
+{
+    return ci->total < CI_LIMIT ? ci->total : CI_LIMIT;
+}
+
 typedef struct {
     uint64_t evaluated_ms;
     uint64_t observed_ms;

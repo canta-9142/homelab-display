@@ -14,7 +14,9 @@ typedef struct {
 
 typedef enum { NORMAL, MISSING, STALE } Scenario;
 
-void dashboard_start(Dashboard *model, bool demo);
+enum { CI_VIEW = -2, OVERVIEW = -1 };
+
+lv_obj_t *dashboard_start(Dashboard *model, bool demo);
 void dashboard_render(uint32_t now);
 int dashboard_selection(void);
 unsigned dashboard_brightness(void);

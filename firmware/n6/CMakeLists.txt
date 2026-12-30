@@ -40,7 +40,7 @@ else()
   set(PROMETHEUS_JOB
       node
       CACHE STRING "Prometheus job label")
-  option(DISPLAY_PROXY "Use the fixed /display/v1/nodes endpoint" OFF)
+  option(DISPLAY_PROXY "Use the fixed node and CI endpoints" OFF)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_custom_command(
     OUTPUT gateway_config.h nodes.path
