@@ -64,3 +64,9 @@ void metric_update(MetricState *state, uint32_t now_ms, FetchStatus status, cons
 uint32_t metric_age_ms(const MetricState *state, uint32_t now_ms);
 bool metric_is_stale(const MetricState *state, uint32_t now_ms, uint32_t limit_ms);
 const char *fetch_status_name(FetchStatus status);
+
+// Unix milliseconds from 2020 through 2099.
+static inline bool valid_utc_ms(uint64_t utc_ms)
+{
+    return utc_ms >= 1577836800000ULL && utc_ms < 4102444800000ULL;
+}

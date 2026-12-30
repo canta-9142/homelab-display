@@ -2,6 +2,7 @@
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static uint16_t pixels[SCREEN_HEIGHT][SCREEN_WIDTH];
 static SDL_Surface *frame;
@@ -42,8 +43,60 @@ static void tap(int x, int y)
     lv_refr_now(NULL);
 }
 
+static uint32_t simulated_ms;
+
+static uint32_t simulated_tick(void)
+{
+    return simulated_ms;
+}
+
+static void advance(uint32_t ms)
+{
+    simulated_ms += ms;
+    lv_timer_handler();
+    lv_refr_now(NULL);
+}
+
 static int snapshots(void)
 {
+    advance(0);
+    if (dashboard_selection() != CLOCK_VIEW || SDL_SaveBMP(frame, "clock.bmp")) return 1;
+    static uint16_t before[SCREEN_HEIGHT][SCREEN_WIDTH];
+    memcpy(before, pixels, sizeof(before));
+    advance(1120);
+    if (SDL_SaveBMP(frame, "clock-fall.bmp")) return 1;
+    advance(70);
+    if (SDL_SaveBMP(frame, "clock-land.bmp")) return 1;
+    advance(130);
+    if (SDL_SaveBMP(frame, "midnight.bmp")) return 1;
+    // All six tiles should have settled on identical zeros after New Year.
+    for (int y = 124; y < 324; ++y) {
+        const int positions[] = {140, 288, 404, 552, 668};
+        for (int i = 0; i < 5; ++i)
+            if (memcmp(&pixels[y][24], &pixels[y][positions[i]], 108 * sizeof(uint16_t))) return 1;
+    }
+    if (!memcmp(pixels, before, sizeof(before))) return 1;
+    memcpy(before, pixels, sizeof(before));
+    advance(800);
+    // The next second only turns the rightmost plate.
+    if (!memcmp(pixels, before, sizeof(before))) return 1;
+    for (int y = 0; y < SCREEN_HEIGHT; ++y) {
+        if (memcmp(pixels[y], before[y], 668 * sizeof(uint16_t))) return 1;
+    }
+    tap(680, 430);
+    if (dashboard_selection() != CI_VIEW) return 1;
+    advance(59990);
+    if (dashboard_selection() != CI_VIEW) return 1;
+    tap(83, 36);
+    advance(100);
+    if (dashboard_selection() != OVERVIEW) return 1;
+    tap(126, 150);
+    if (dashboard_selection() != 0) return 1;
+    advance(60000);
+    if (dashboard_selection() != CLOCK_VIEW) return 1;
+    tap(100, 430);
+    if (dashboard_selection() != OVERVIEW) return 1;
+
     const char *ci_files[] = {"ci.bmp", "idle.bmp", "ci-stale.bmp"};
     const char *files[] = {"normal.bmp", "missing.bmp", "stale.bmp"};
     for (unsigned i = 0; i < 3; ++i) {
@@ -87,6 +140,9 @@ static int live_snapshots(void)
     dashboard_ambient(true, 1750);
     dashboard_render(0);
     lv_refr_now(NULL);
+    if (dashboard_selection() != CLOCK_VIEW || SDL_SaveBMP(frame, "clock-wait.bmp")) return 1;
+    tap(400, 220);
+    if (dashboard_selection() != OVERVIEW) return 1;
     for (unsigned level = 20; level <= 100; level += 20) {
         tap(660, 440);
         dashboard_ambient(true, 1750);
@@ -103,7 +159,7 @@ static int live_snapshots(void)
     const char *files[] = {"waiting.bmp", "current.bmp", "lost.bmp", "expired.bmp", "recovered.bmp"};
     const uint32_t times[] = {0, 1000, 8000, 91000, 92000};
     for (unsigned i = 0; i < sizeof(times) / sizeof(times[0]); ++i) {
-        uint32_t now = times[i];
+        uint32_t now = simulated_ms = times[i];
         if (i == 1 || i == 4) {
             MetricSample reading = sample;
             if (i == 4) {
@@ -127,13 +183,43 @@ static int live_snapshots(void)
             return 1;
         }
     }
-    tap(126, 440);
+    // Another observation arrives together with NTP. Prefer NTP until timeout.
+    MetricSample next = tx.sample;
+    next.evaluated_ms += 100;
+    next.observed_ms += 100;
+    simulated_ms += 100;
+    metric_update(&tx, simulated_ms, FETCH_OK, &next);
+    uint8_t reading[SNAPSHOT_WIRE_MAX];
+    size_t n = snapshot_encode(reading, "ryzen", METRIC_CPU, &tx, simulated_ms);
+    for (size_t i = 0; i < n; ++i) snapshot_feed(&model.rx, reading[i], simulated_ms);
+    uint8_t time_wire[TIME_WIRE_MAX];
+    size_t time_size = time_encode(time_wire, 1798729199000ULL);
+    for (size_t i = 0; i < time_size; ++i) snapshot_feed(&model.rx, time_wire[i], simulated_ms);
+    dashboard_render(simulated_ms);
+    tap(400, 440);
+    if (dashboard_selection() != CLOCK_VIEW || SDL_SaveBMP(frame, "clock-ntp.bmp")) return 1;
+    // The first two digits are both zero at JST midnight in the NTP fixture.
+    advance(1400);
+    for (int y = 124; y < 324; ++y) {
+        if (memcmp(&pixels[y][24], &pixels[y][140], 108 * sizeof(uint16_t))) return 1;
+    }
+    advance(UART_TIMEOUT_MS - 1400);
+    n = snapshot_encode(reading, "ryzen", METRIC_CPU, &tx, simulated_ms);
+    for (size_t i = 0; i < n; ++i) snapshot_feed(&model.rx, reading[i], simulated_ms);
+    dashboard_render(simulated_ms);
+    advance(40);
+    // The Prometheus fixture is in the 10 o'clock hour, so the digits differ.
+    bool different = false;
+    for (int y = 124; y < 324; ++y)
+        different |= memcmp(&pixels[y][24], &pixels[y][140], 108 * sizeof(uint16_t)) != 0;
+    if (!different || SDL_SaveBMP(frame, "clock-live.bmp")) return 1;
+    tap(650, 440);
     if (dashboard_selection() != CI_VIEW) return 1;
     CiSnapshot ci = {.status = FETCH_HTTP};
     uint8_t wire[CI_WIRE_MAX];
     size_t len = ci_encode(wire, &ci);
-    for (size_t i = 0; i < len; ++i) snapshot_feed(&model.rx, wire[i], 93000);
-    dashboard_render(93000);
+    for (size_t i = 0; i < len; ++i) snapshot_feed(&model.rx, wire[i], 100000);
+    dashboard_render(simulated_ms = 100000);
     lv_refr_now(NULL);
     if (SDL_SaveBMP(frame, "ci-unavailable.bmp")) return 1;
     ci.status = FETCH_OK;
@@ -143,15 +229,19 @@ static int live_snapshots(void)
                                "a-very-long-derivation-name-that-needs-more-than-one-line.drv"};
     }
     len = ci_encode(wire, &ci);
-    for (size_t i = 0; i < len; ++i) snapshot_feed(&model.rx, wire[i], 98000);
-    dashboard_render(99000);
+    for (size_t i = 0; i < len; ++i) snapshot_feed(&model.rx, wire[i], 105000);
+    dashboard_render(simulated_ms = 106000);
     lv_refr_now(NULL);
     tap(688, 440);
     tap(688, 440);
     if (SDL_SaveBMP(frame, "ci-limit.bmp")) return 1;
-    dashboard_render(98000 + CI_STALE_MS);
+    dashboard_render(simulated_ms = 105000 + CI_STALE_MS);
     lv_refr_now(NULL);
     tap(83, 36);
+    if (dashboard_selection() != OVERVIEW) return 1;
+    advance(60000);
+    if (dashboard_selection() != CLOCK_VIEW || SDL_SaveBMP(frame, "clock-offline.bmp")) return 1;
+    tap(400, 220);
     return dashboard_selection() != OVERVIEW;
 }
 
@@ -196,7 +286,7 @@ int main(int argc, char **argv)
         return 1;
     }
     lv_init();
-    lv_tick_set_cb(SDL_GetTicks);
+    lv_tick_set_cb(capture ? simulated_tick : SDL_GetTicks);
     lv_display_t *display = lv_display_create(SCREEN_WIDTH, SCREEN_HEIGHT);
     lv_display_set_buffers(display, pixels, NULL, sizeof(pixels), LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(display, flush);
@@ -207,7 +297,9 @@ int main(int argc, char **argv)
     if (live) {
         result = live_snapshots();
     } else {
-        demo_start();
+        struct timespec ts = {0};
+        timespec_get(&ts, TIME_UTC);
+        demo_start(capture ? 1798729199000ULL : (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
         result = capture ? snapshots() : run();
     }
     lv_deinit();

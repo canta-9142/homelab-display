@@ -41,8 +41,28 @@ static void test_ci(void)
     assert(rx.ci.status == FETCH_OK && !rx.ci.total && rx.ci_received_ms == 50);
 }
 
+static void test_time(void)
+{
+    Receiver rx = {0};
+    uint8_t wire[TIME_WIRE_MAX];
+    assert(!time_encode(wire, 0));
+    assert(!time_encode(wire, UINT64_MAX));
+    const uint64_t utc = 1798562206333ULL;
+    size_t size = time_encode(wire, utc);
+    assert(size && size <= sizeof(wire));
+    assert(!feed(&rx, wire, size - 1, 5));
+    assert(!ntp_online(&rx, 5));
+    assert(!feed(&rx, wire, size, UINT32_MAX - 99));
+    assert(rx.ntp_utc_ms == utc && !rx.channels[0][0].received);
+    assert(ntp_online(&rx, 6399) && !ntp_online(&rx, 6400));
+    wire[4] ^= 1;
+    feed(&rx, wire, size, 9000);
+    assert(!ntp_online(&rx, 9000));
+}
+
 int main(void)
 {
+    test_time();
     test_ci();
     uint8_t wire[SNAPSHOT_WIRE_MAX];
     MetricState tx = {0};

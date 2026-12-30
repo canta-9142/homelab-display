@@ -4,6 +4,7 @@
 #include "gateway_config.h"
 #include "prometheus.h"
 #include "snapshot.h"
+#include "sntp.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -37,6 +38,66 @@ static uint32_t now_ms(void)
     return tx_time_get() * (1000U / TX_TIMER_TICKS_PER_SECOND);
 }
 
+#ifdef NTP_IPV4
+#define NTP_INTERVAL_MS (15U * 60 * 1000)
+#define NTP_RETRY_MS (2U * 60 * 1000)
+static uint64_t ntp_utc;
+static uint32_t ntp_tick;
+
+static uint64_t query_ntp(NX_UDP_SOCKET *socket, uint32_t *at)
+{
+    uint8_t request[SNTP_BYTES], reply[SNTP_BYTES];
+    NX_PACKET *packet;
+    if (nx_packet_allocate(&pool, &packet, NX_UDP_PACKET, NX_NO_WAIT) != NX_SUCCESS) return 0;
+    uint32_t start = now_ms();
+    sntp_request(request, start);
+    if (nx_packet_data_append(packet, request, sizeof(request), &pool, NX_NO_WAIT) != NX_SUCCESS ||
+        nx_udp_socket_send(socket, packet, NTP_IPV4, 123) != NX_SUCCESS) {
+        nx_packet_release(packet);
+        return 0;
+    }
+
+    if (nx_udp_socket_receive(socket, &packet, NX_IP_PERIODIC_RATE) != NX_SUCCESS) return 0;
+    *at = now_ms();
+    ULONG address, size;
+    UINT port;
+    uint64_t utc = 0;
+    if (packet->nx_packet_length == sizeof(reply) &&
+        nx_udp_source_extract(packet, &address, &port) == NX_SUCCESS &&
+        address == NTP_IPV4 && port == 123 &&
+        nx_packet_data_retrieve(packet, reply, &size) == NX_SUCCESS) {
+        utc = sntp_reply(reply, size, request, *at - start);
+    }
+    nx_packet_release(packet);
+    return utc;
+}
+
+static void poll_ntp(void)
+{
+    static uint32_t last, interval;
+    if (now_ms() - last < interval) return;
+    last = now_ms();
+    NX_UDP_SOCKET socket;
+    uint32_t at = 0;
+    uint64_t utc = 0;
+    if (nx_udp_socket_create(&ip, &socket, "NTP", NX_IP_NORMAL, NX_DONT_FRAGMENT,
+                             NX_IP_TIME_TO_LIVE, 1) == NX_SUCCESS) {
+        if (nx_udp_socket_bind(&socket, NX_ANY_PORT, NX_NO_WAIT) == NX_SUCCESS) {
+            utc = query_ntp(&socket, &at);
+            nx_udp_socket_unbind(&socket);
+        }
+        nx_udp_socket_delete(&socket);
+    }
+    interval = utc ? NTP_INTERVAL_MS : NTP_RETRY_MS;
+    tx_mutex_get(&lock, TX_WAIT_FOREVER);
+    ntp_utc = utc;
+    ntp_tick = at;
+    tx_mutex_put(&lock);
+    if (utc) printf("NTP UTC %lu.%03lu\r\n", (ULONG)(utc / 1000), (ULONG)(utc % 1000));
+    else printf("NTP unavailable, using Prometheus\r\n");
+}
+#endif
+
 // Keep sending the cached reading even while DHCP or HTTP is blocked.
 static void send_snapshots(ULONG arg)
 {
@@ -64,6 +125,12 @@ static void send_snapshots(ULONG arg)
         tx_mutex_get(&lock, TX_WAIT_FOREVER);
         MetricState copy[NODE_COUNT][METRIC_COUNT];
         memcpy(copy, states, sizeof(copy));
+#ifdef NTP_IPV4
+        // Expire the estimate even if DHCP never returns after a link failure.
+        uint32_t age = now_ms() - ntp_tick;
+        if (age > NTP_INTERVAL_MS + 10000) ntp_utc = 0;
+        uint64_t utc = ntp_utc ? ntp_utc + age : 0;
+#endif
 #ifdef CI_PATH
         static CiSnapshot ci;
         bool send_ci = ci_pending;
@@ -75,6 +142,14 @@ static void send_snapshots(ULONG arg)
         }
 #endif
         tx_mutex_put(&lock);
+#ifdef NTP_IPV4
+        if (utc) {
+            uint8_t bytes[TIME_WIRE_MAX];
+            size_t len = time_encode(bytes, utc);
+            if (!len || HAL_UART_Transmit(&uart, bytes, len, 100) != HAL_OK)
+                printf("Time send failed\r\n");
+        }
+#endif
         uint32_t now = now_ms();
         for (unsigned n = 0; n < NODE_COUNT; ++n) {
             for (unsigned m = 0; m < METRIC_COUNT; ++m) {
@@ -232,6 +307,9 @@ static void poll_metrics(ULONG arg)
                 dhcp_started = nx_dhcp_start(&dhcp) == NX_SUCCESS;
             }
             if (dhcp_started && nx_ip_address_get(&ip, &address, &mask) == NX_SUCCESS && address) {
+#ifdef NTP_IPV4
+                poll_ntp();
+#endif
                 if (!connected || tx_time_get() - last_poll >= POLL_TICKS) {
                     if (!connected) {
                         PRINT_IP_ADDRESS(address);

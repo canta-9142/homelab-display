@@ -1,4 +1,6 @@
 #include "dashboard.h"
+#include "flip.h"
+#include "wall_clock.h"
 #include <string.h>
 
 #define WHITE 0xffffff
@@ -45,7 +47,9 @@ static Dashboard *data;
 static lv_obj_t *table, *detail, *link, *brightness_label, *title;
 static lv_obj_t *graphs[METRIC_COUNT], *numbers[METRIC_COUNT], *ages[METRIC_COUNT];
 static Row rows[NODE_COUNT];
-static int selected = OVERVIEW;
+static WallClock clock_time;
+static lv_obj_t *clock_view, *clock_date, *clock_ci;
+static int selected = CLOCK_VIEW;
 enum { PER_PAGE = 4 };
 static struct {
     lv_obj_t *line, *run, *attempt, *job, *kind, *activity, *elapsed;
@@ -176,12 +180,15 @@ static void render_ci(void)
     const char *state = ci->status == FETCH_PENDING ? "Waiting" :
                         ci->status != FETCH_OK ? "Unavailable" :
                         age >= CI_STALE_MS ? "Stale" : NULL;
-    if (selected == OVERVIEW) {
+    if (selected == OVERVIEW || selected == CLOCK_VIEW) {
+        lv_obj_t *button = selected == CLOCK_VIEW ? clock_ci : ci_button;
+        char buf[48];
         if (state || !ci->total) {
-            lv_label_set_text_fmt(ci_button, "Nix CI    %s   >", state ? state : "Idle");
+            lv_snprintf(buf, sizeof(buf), "Nix CI    %s   >", state ? state : "Idle");
         } else {
-            lv_label_set_text_fmt(ci_button, "Nix CI    %u active   >", ci->total);
+            lv_snprintf(buf, sizeof(buf), "Nix CI    %u active   >", ci->total);
         }
+        if (strcmp(lv_label_get_text(button), buf)) lv_label_set_text(button, buf);
         return;
     }
     unsigned count = state ? 0 : ci_count(ci);
@@ -220,17 +227,22 @@ void dashboard_render(uint32_t now)
 {
     tick = now;
     unsigned online = 0, received = 0;
+    bool ntp = ntp_online(&data->rx, now);
+    if (ntp) wall_clock_ntp(&clock_time, data->rx.ntp_utc_ms, data->rx.ntp_received_ms, now);
     for (int n = 0; n < NODE_COUNT; ++n) {
         for (int m = 0; m < METRIC_COUNT; ++m) {
             Channel *c = &data->rx.channels[n][m];
-            online += snapshot_online(c, now);
+            if (snapshot_online(c, now)) {
+                ++online;
+                if (!ntp) wall_clock_sync(&clock_time, &c->state, now);
+            }
             received += c->received;
             history_add(&data->history[n][m], &c->state);
         }
         if (selected == OVERVIEW) update_row(n);
     }
     if (selected < 0) render_ci();
-    if (selected == CI_VIEW) return;
+    if (selected == CI_VIEW || selected == CLOCK_VIEW) return;
     if (selected == OVERVIEW) {
         lv_label_set_text(link, sample_mode ? "Sample data" :
                           online == NODE_COUNT * METRIC_COUNT ? "UART connected" :
@@ -251,15 +263,42 @@ void dashboard_render(uint32_t now)
     }
 }
 
-static void navigate(lv_event_t *event)
+static void show_view(int view)
 {
-    selected = (intptr_t)lv_event_get_user_data(event);
+    selected = view;
+    lv_obj_set_flag(clock_view, LV_OBJ_FLAG_HIDDEN, selected != CLOCK_VIEW);
+    if (selected == CLOCK_VIEW) {
+        wall_clock_advance(&clock_time, lv_tick_get());
+        flip_update(clock_time.utc_ms, clock_date, true);
+    }
     page = 0;
     lv_obj_set_flag(table, LV_OBJ_FLAG_HIDDEN, selected != OVERVIEW);
     lv_obj_set_flag(detail, LV_OBJ_FLAG_HIDDEN, selected < 0);
     lv_obj_set_flag(ci_view, LV_OBJ_FLAG_HIDDEN, selected != CI_VIEW);
     if (selected >= 0) lv_label_set_text(title, nodes[selected].name);
-    dashboard_render(tick);
+    dashboard_render(sample_mode ? tick : lv_tick_get());
+}
+
+static void navigate(lv_event_t *event)
+{
+    show_view((intptr_t)lv_event_get_user_data(event));
+}
+
+static void clock_timer(lv_timer_t *timer)
+{
+    (void)timer;
+    wall_clock_advance(&clock_time, lv_tick_get());
+    if (selected == CLOCK_VIEW) {
+        flip_update(clock_time.utc_ms, clock_date, false);
+    } else if (lv_display_get_inactive_time(NULL) >= 60000) {
+        show_view(CLOCK_VIEW);
+    }
+}
+
+void dashboard_demo_time(uint64_t utc_ms)
+{
+    clock_time = (WallClock){.utc_ms = utc_ms, .tick = lv_tick_get()};
+    flip_update(utc_ms, clock_date, true);
 }
 
 static void show_brightness(void)
@@ -291,6 +330,30 @@ static void action(lv_obj_t *obj, lv_event_cb_t cb, int index)
 {
     lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+}
+
+static void make_clock(void)
+{
+    clock_view = box(lv_screen_active(), 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
+    action(clock_view, navigate, OVERVIEW);
+    clock_date = text(clock_view, 0, 0, "", &lv_font_montserrat_28, WHITE);
+    lv_obj_align(clock_date, LV_ALIGN_TOP_MID, 0, 48);
+    for (int i = 0; i < 2; ++i) {
+        int x = 262 + 264 * i;
+        box(clock_view, x, 180, 12, 12, WHITE);
+        box(clock_view, x, 256, 12, 12, WHITE);
+    }
+    flip_create(clock_view);
+    box(clock_view, 24, 387, 752, 1, RULE);
+    lv_obj_t *home = box(clock_view, 24, 388, 220, 92, 0);
+    for (int i = 0; i < 3; ++i) box(home, 4 + 9*i, 37 - 7*i, 6, 10 + 7*i, WHITE);
+    text(home, 44, 28, "Homelab   >", &lv_font_montserrat_18, WHITE);
+    lv_obj_t *zone = text(clock_view, 0, 0, "JST", &lv_font_montserrat_16, DIM);
+    lv_obj_align(zone, LV_ALIGN_TOP_MID, 0, 418);
+    lv_obj_t *ci = box(clock_view, 524, 388, 252, 92, 0);
+    action(ci, navigate, CI_VIEW);
+    clock_ci = text(ci, 0, 0, "", &lv_font_montserrat_18, WHITE);
+    lv_obj_align(clock_ci, LV_ALIGN_TOP_RIGHT, -4, 28);
 }
 
 static void make_table(void)
@@ -327,6 +390,9 @@ static void make_table(void)
     action(ci, navigate, CI_VIEW);
     ci_button = text(ci, 0, 0, "", &lv_font_montserrat_18, WHITE);
     lv_obj_center(ci_button);
+    lv_obj_t *clock_button = box(table, 300, sample_mode ? 10 : 413, 234, 54, 0x202020);
+    action(clock_button, navigate, CLOCK_VIEW);
+    lv_obj_center(text(clock_button, 0, 0, "Clock", &lv_font_montserrat_18, WHITE));
     if (!sample_mode) {
         lv_obj_t *button = box(table, 554, 413, 218, 54, 0x202020);
         action(button, cycle_brightness, 0);
@@ -422,5 +488,8 @@ lv_obj_t *dashboard_start(Dashboard *model, bool demo)
     make_table();
     make_detail();
     make_ci();
+    make_clock();
+    show_view(CLOCK_VIEW);
+    lv_timer_create(clock_timer, 16, NULL);
     return table;
 }

@@ -41,18 +41,22 @@ else()
       node
       CACHE STRING "Prometheus job label")
   option(DISPLAY_PROXY "Use the fixed node and CI endpoints" OFF)
+  if(DISPLAY_PROXY)
+    set(DEFAULT_NTP "162.159.200.1")
+  endif()
+  set(NTP_IPV4 "${DEFAULT_NTP}" CACHE STRING "NTP server IPv4 address (empty disables NTP)")
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_custom_command(
     OUTPUT gateway_config.h nodes.path
     COMMAND
       Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/configure_gateway.py"
       "${PROMETHEUS_IPV4}" "${PROMETHEUS_PORT}" "${PROMETHEUS_JOB}"
-      "${DISPLAY_PROXY}"
+      "${DISPLAY_PROXY}" "${NTP_IPV4}"
     DEPENDS configure_gateway.py
     COMMENT "Generating Prometheus HTTP request"
     VERBATIM)
   list(FILTER SOURCES EXCLUDE REGEX "/app_netxduo[.]c$")
-  list(APPEND SOURCES gateway.c gateway_config.h ../../common/snapshot.c
+  list(APPEND SOURCES gateway.c sntp.c gateway_config.h ../../common/snapshot.c
        "$ENV{NETXDUO}/addons/web/nx_web_http_client.c")
   include(metrics.cmake)
   target_compile_options(metrics PRIVATE ${CPU_FLAGS} --specs=nano.specs

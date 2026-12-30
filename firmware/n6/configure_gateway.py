@@ -6,7 +6,7 @@ import re
 import sys
 from urllib.parse import quote
 
-address, port, job, proxy = sys.argv[1:]
+address, port, job, proxy, ntp = sys.argv[1:]
 ip = IPv4Address(address)
 port = int(port)
 if not 1 <= port <= 65535:
@@ -37,4 +37,5 @@ Path("gateway_config.h").write_text(
 #define SERVER_HOST "{ip}:{port}"
 #define NODES_PATH "{path}"
 """ + ('#define CI_PATH "/display/v1/ci"\n' if proxy == "ON" else "")
+    + (f"#define NTP_IPV4 {int(IPv4Address(ntp))}UL\n" if ntp else "")
 )

@@ -7,7 +7,7 @@
 // One producer (USART2) and one consumer (the LVGL loop). One full escaped
 // frame fits even if LVGL is busy for the entire transmission.
 #define FIFO_SIZE 8192
-_Static_assert(FIFO_SIZE > CI_WIRE_MAX + NODE_COUNT * METRIC_COUNT * SNAPSHOT_WIRE_MAX, "UART burst");
+_Static_assert(FIFO_SIZE > TIME_WIRE_MAX + CI_WIRE_MAX + NODE_COUNT * METRIC_COUNT * SNAPSHOT_WIRE_MAX, "UART burst");
 static volatile uint8_t fifo[FIFO_SIZE];
 static volatile unsigned head, tail;
 static Dashboard dashboard;
@@ -96,6 +96,19 @@ void receiver_poll(void (*log_message)(const char *))
             pending = true;
         }
     }
+    static bool using_ntp;
+    if (using_ntp != ntp_online(&dashboard.rx, now)) {
+        using_ntp = !using_ntp;
+        if (using_ntp) {
+            char line[48];
+            uint64_t utc = dashboard.rx.ntp_utc_ms;
+            snprintf(line, sizeof(line), "Clock NTP UTC %lu.%03lu\r\n",
+                     (unsigned long)(utc / 1000), (unsigned long)(utc % 1000));
+            log_message(line);
+        } else {
+            log_message("Clock NTP lost, using Prometheus or local timer\r\n");
+        }
+    }
     if (previous_ci != dashboard.rx.ci_received_ms) {
         char line[64];
         snprintf(line, sizeof(line), "CI %s active=%u\r\n",
@@ -112,7 +125,8 @@ void receiver_poll(void (*log_message)(const char *))
     static int selection = -1;
     if (selection != dashboard_selection()) {
         selection = dashboard_selection();
-        log_message(selection == CI_VIEW ? "Nix CI" : selection == OVERVIEW ? "Overview" : nodes[selection].id);
+        log_message(selection == CLOCK_VIEW ? "Clock" : selection == CI_VIEW ? "Nix CI" :
+                    selection == OVERVIEW ? "Overview" : nodes[selection].id);
         log_message("\r\n");
     }
     static uint32_t last_log;

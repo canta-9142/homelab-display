@@ -16,12 +16,13 @@ typedef struct {
 
 typedef enum { NORMAL, MISSING, STALE } Scenario;
 
-enum { CI_VIEW = -2, OVERVIEW = -1 };
+enum { CLOCK_VIEW = -3, CI_VIEW = -2, OVERVIEW = -1 };
 
 lv_obj_t *dashboard_start(Dashboard *model, bool demo);
 void dashboard_render(uint32_t now);
 int dashboard_selection(void);
 void dashboard_ambient(bool valid, uint16_t raw);
-void demo_start(void);
+void dashboard_demo_time(uint64_t utc_ms);
+void demo_start(uint64_t utc_ms);
 void demo_select(Scenario scenario);
 Scenario demo_current(void);

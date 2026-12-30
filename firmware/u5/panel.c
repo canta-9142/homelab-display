@@ -86,7 +86,7 @@ void panel_run(void (*log_message)(const char *message))
         return;
     }
 #else
-    demo_start();
+    demo_start(1798729190000ULL); // Sample clock starts at 23:59:50 JST.
 #endif
     lv_refr_now(display);
 #ifndef U5_LIVE

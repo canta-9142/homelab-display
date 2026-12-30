@@ -3,7 +3,7 @@
 
 // Version 1, CPU and memory in hundredths of one percent. All integers are little endian.
 // A flag on each end allows a fresh packet to follow a truncated one.
-enum { FLAG = 0x7e, ESC = 0x7d, VERSION = 1, CPU_PERCENT = 1, MEMORY_PERCENT = 2, CI = 3, ID_OFFSET = 26 };
+enum { FLAG = 0x7e, ESC = 0x7d, VERSION = 1, CPU_PERCENT = 1, MEMORY_PERCENT = 2, CI = 3, NTP_TIME = 4, ID_OFFSET = 26 };
 
 static uint16_t crc16(const uint8_t *p, size_t len)
 {
@@ -70,6 +70,14 @@ size_t snapshot_encode(uint8_t out[SNAPSHOT_WIRE_MAX], const char *node, Metric 
     return frame_encode(out, p, end);
 }
 
+size_t time_encode(uint8_t out[TIME_WIRE_MAX], uint64_t utc_ms)
+{
+    if (!valid_utc_ms(utc_ms)) return 0;
+    uint8_t p[TIME_BYTES] = {VERSION, NTP_TIME, FETCH_OK};
+    put(p + 3, utc_ms, 8);
+    return frame_encode(out, p, TIME_BYTES - 2);
+}
+
 // A single CRC covers the total and all visible tasks. Never mix two polls.
 size_t ci_encode(uint8_t out[CI_WIRE_MAX], const CiSnapshot *ci)
 {
@@ -127,6 +135,15 @@ static Channel *accept_frame(Receiver *rx, uint32_t now)
     if (rx->used < 5) return NULL;
     size_t end = rx->used - 2;
     if (get(p + end, 2) != crc16(p, end) || p[0] != VERSION || p[2] > FETCH_TOO_LARGE) {
+        return NULL;
+    }
+    if (p[1] == NTP_TIME) {
+        if (rx->used != TIME_BYTES || p[2] != FETCH_OK) return NULL;
+        uint64_t utc_ms = get(p + 3, 8);
+        if (valid_utc_ms(utc_ms)) {
+            rx->ntp_utc_ms = utc_ms;
+            rx->ntp_received_ms = now;
+        }
         return NULL;
     }
     if (p[1] == CI) {

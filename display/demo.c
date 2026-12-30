@@ -65,9 +65,10 @@ static void clicked(lv_event_t *event)
     }
 }
 
-void demo_start(void)
+void demo_start(uint64_t utc_ms)
 {
     lv_obj_t *screen = dashboard_start(&demo, true);
+    dashboard_demo_time(utc_ms);
     static const char *const labels[] = {"Normal", "Missing", "Stale"};
     for (int i = 0; i < 3; ++i) {
         lv_obj_t *button = buttons[i] = lv_obj_create(screen);
