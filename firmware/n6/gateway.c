@@ -5,6 +5,7 @@
 #include "prometheus.h"
 #include "snapshot.h"
 #include <stdio.h>
+#include <string.h>
 
 #define FETCH_TICKS (4 * NX_IP_PERIODIC_RATE)
 #define POLL_TICKS (30 * NX_IP_PERIODIC_RATE)
@@ -21,7 +22,7 @@ static ULONG worker_stack[3072];
 static TX_THREAD sender;
 static ULONG sender_stack[768];
 static TX_MUTEX lock;
-static CpuState state;
+static MetricState states[NODE_COUNT][METRIC_COUNT];
 
 static uint32_t now_ms(void)
 {
@@ -53,12 +54,18 @@ static void send_snapshots(ULONG arg)
     }
     for (;;) {
         tx_mutex_get(&lock, TX_WAIT_FOREVER);
-        CpuState copy = state;
+        MetricState copy[NODE_COUNT][METRIC_COUNT];
+        memcpy(copy, states, sizeof(copy));
         tx_mutex_put(&lock);
-        uint8_t bytes[SNAPSHOT_WIRE_MAX];
-        size_t len = snapshot_encode(bytes, CPU_INSTANCE, &copy, now_ms());
-        if (HAL_UART_Transmit(&uart, bytes, len, 100) != HAL_OK) {
-            printf("USART3 send failed\r\n");
+        uint32_t now = now_ms();
+        for (unsigned n = 0; n < NODE_COUNT; ++n) {
+            for (unsigned m = 0; m < METRIC_COUNT; ++m) {
+                uint8_t bytes[SNAPSHOT_WIRE_MAX];
+                size_t len = snapshot_encode(bytes, nodes[n].id, m, &copy[n][m], now);
+                if (!len || HAL_UART_Transmit(&uart, bytes, len, 100) != HAL_OK) {
+                    printf("USART3 send failed\r\n");
+                }
+            }
         }
         tx_thread_sleep(2 * TX_TIMER_TICKS_PER_SECOND);
     }
@@ -73,7 +80,7 @@ static FetchStatus request_error(UINT code)
     return code >= NX_WEB_HTTP_ERROR ? FETCH_HTTP : FETCH_NETWORK;
 }
 
-static FetchStatus receive_body(ULONG start, CpuSample *sample)
+static FetchStatus receive_body(ULONG start, Readings *readings)
 {
     static char body[PROM_BODY_LIMIT];
     size_t used = 0;
@@ -102,12 +109,12 @@ static FetchStatus receive_body(ULONG start, CpuSample *sample)
             used += count;
         }
         if (code == NX_WEB_HTTP_GET_DONE) {
-            return prom_parse(body, used, CPU_INSTANCE, sample);
+            return prom_parse(body, used, readings);
         }
     }
 }
 
-static FetchStatus fetch(CpuSample *sample)
+static FetchStatus fetch(Readings *readings)
 {
     NXD_ADDRESS server = {.nxd_ip_version = NX_IP_VERSION_V4, .nxd_ip_address.v4 = SERVER_IPV4};
     UINT code = nx_web_http_client_create(&client, "Prometheus", &ip, &pool, 4096);
@@ -115,38 +122,40 @@ static FetchStatus fetch(CpuSample *sample)
         return request_error(code);
     }
     ULONG start = tx_time_get();
-    code = nx_web_http_client_get_start(&client, &server, SERVER_PORT, CPU_PATH, SERVER_HOST,
+    code = nx_web_http_client_get_start(&client, &server, SERVER_PORT, NODES_PATH, SERVER_HOST,
                                         NULL, NULL, FETCH_TICKS);
-    FetchStatus status = code == NX_SUCCESS ? receive_body(start, sample) : request_error(code);
+    FetchStatus status = code == NX_SUCCESS ? receive_body(start, readings) : request_error(code);
     nx_web_http_client_delete(&client);
     return status;
 }
 
-static void report(const CpuState *state, uint32_t now)
-{
-    printf("%s status=%s ", CPU_INSTANCE, fetch_status_name(state->status));
-    if (!state->has_sample) {
-        printf("no sample\r\n");
-        return;
-    }
-    const CpuSample *s = &state->sample;
-    printf("cpu=%u.%02u%% evaluated=%lu.%03lu observed=%lu.%03lu age_ms=%lu stale=%u\r\n",
-           s->cpu_hundredths / 100, s->cpu_hundredths % 100,
-           (ULONG)(s->evaluated_ms / 1000), (ULONG)(s->evaluated_ms % 1000),
-           (ULONG)(s->observed_ms / 1000), (ULONG)(s->observed_ms % 1000),
-           (ULONG)cpu_age_ms(state, now), cpu_is_stale(state, now, CPU_STALE_MS));
-}
-
-static void publish(FetchStatus status, const CpuSample *sample)
+static void publish(FetchStatus status, const Readings *readings)
 {
     uint32_t now = now_ms();
     tx_mutex_get(&lock, TX_WAIT_FOREVER);
-    cpu_update(&state, now, status, sample);
+    for (unsigned n = 0; n < NODE_COUNT; ++n) {
+        for (unsigned m = 0; m < METRIC_COUNT; ++m) {
+            const Result *item = status == FETCH_OK ? &readings->items[n][m] : NULL;
+            metric_update(&states[n][m], now, item ? item->status : status,
+                          item ? &item->sample : NULL);
+        }
+    }
     tx_mutex_put(&lock);
-    report(&state, now);
+    for (unsigned n = 0; n < NODE_COUNT; ++n) {
+        printf("%s", nodes[n].id);
+        for (unsigned m = 0; m < METRIC_COUNT; ++m) {
+            const MetricState *s = &states[n][m];
+            printf(" %s=%s", m == METRIC_CPU ? "cpu" : "mem", fetch_status_name(s->status));
+            if (s->has_sample) {
+                printf(" %u.%02u%% age=%lu", s->sample.hundredths / 100,
+                       s->sample.hundredths % 100, (ULONG)metric_age_ms(s, now));
+            }
+        }
+        printf("\r\n");
+    }
 }
 
-static void poll_cpu(ULONG arg)
+static void poll_metrics(ULONG arg)
 {
     (void)arg;
     printf("N6 gateway: DHCP\r\n");
@@ -181,9 +190,9 @@ static void poll_cpu(ULONG arg)
                     }
                     connected = true;
                     last_poll = tx_time_get();
-                    CpuSample sample;
-                    FetchStatus status = fetch(&sample);
-                    publish(status, &sample);
+                    Readings readings = {0};
+                    FetchStatus status = fetch(&readings);
+                    publish(status, &readings);
                 }
             } else {
                 if (connected) {
@@ -210,13 +219,13 @@ UINT MX_NetXDuo_Init(VOID *memory_ptr)
         nx_icmp_enable(&ip) != NX_SUCCESS || nx_udp_enable(&ip) != NX_SUCCESS ||
         nx_tcp_enable(&ip) != NX_SUCCESS ||
         nx_dhcp_create(&dhcp, &ip, "DHCP") != NX_SUCCESS ||
-        tx_mutex_create(&lock, "CPU state", TX_INHERIT) != TX_SUCCESS ||
+        tx_mutex_create(&lock, "Metrics", TX_INHERIT) != TX_SUCCESS ||
         tx_thread_create(&sender, "UART", send_snapshots, 0, sender_stack, sizeof(sender_stack),
                          NX_APP_THREAD_PRIORITY, NX_APP_THREAD_PRIORITY,
                          TX_NO_TIME_SLICE, TX_AUTO_START) != TX_SUCCESS) {
         return NX_NOT_SUCCESSFUL;
     }
-    return tx_thread_create(&worker, "CPU poll", poll_cpu, 0, worker_stack, sizeof(worker_stack),
+    return tx_thread_create(&worker, "Metrics poll", poll_metrics, 0, worker_stack, sizeof(worker_stack),
                             NX_APP_THREAD_PRIORITY + 1, NX_APP_THREAD_PRIORITY + 1,
                             TX_NO_TIME_SLICE, TX_AUTO_START);
 }

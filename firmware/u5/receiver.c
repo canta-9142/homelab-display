@@ -1,13 +1,16 @@
 #include "panel.h"
 #include "dashboard.h"
 #include "stm32u5xx_hal.h"
+#include "stm32u5g9j_discovery_lcd.h"
 #include <stdio.h>
 
 // One producer (USART2) and one consumer (the LVGL loop). One full escaped
 // frame fits even if LVGL is busy for the entire transmission.
-static volatile uint8_t fifo[256];
-static volatile uint8_t head, tail;
-static Receiver receiver;
+#define FIFO_SIZE 2048
+_Static_assert(FIFO_SIZE > NODE_COUNT * METRIC_COUNT * SNAPSHOT_WIRE_MAX, "UART burst");
+static volatile uint8_t fifo[FIFO_SIZE];
+static volatile unsigned head, tail;
+static Dashboard dashboard;
 
 void USART2_IRQHandler(void)
 {
@@ -17,7 +20,7 @@ void USART2_IRQHandler(void)
     }
     if (status & USART_ISR_RXNE_RXFNE) {
         uint8_t byte = USART2->RDR;
-        uint8_t next = head + 1;
+        unsigned next = (head + 1) % FIFO_SIZE;
         if (next != tail) {
             fifo[head] = byte;
             head = next;
@@ -45,37 +48,55 @@ bool receiver_init(void)
     HAL_NVIC_SetPriority(USART2_IRQn, 3, 0);
     HAL_NVIC_EnableIRQ(USART2_IRQn);
     SET_BIT(USART2->CR1, USART_CR1_RXNEIE_RXFNEIE);
-    live_render(U5_INSTANCE, &receiver, HAL_GetTick());
+    dashboard_start(&dashboard, false);
+    dashboard_render(HAL_GetTick());
     return true;
 }
 
 void receiver_poll(void (*log_message)(const char *))
 {
     static uint32_t last_draw;
-    static bool connected;
+    static uint32_t burst_start;
+    static bool pending;
     uint32_t now = HAL_GetTick();
-    bool changed = false;
     while (tail != head) {
-        uint8_t byte = fifo[tail++];
-        if (snapshot_feed(&receiver, U5_INSTANCE, byte, now)) {
-            changed = true;
+        uint8_t byte = fifo[tail];
+        tail = (tail + 1) % FIFO_SIZE;
+        if (snapshot_feed(&dashboard.rx, byte, now) && !pending) {
+            burst_start = now;
+            pending = true;
         }
     }
-    bool online = snapshot_online(&receiver, now);
-    if (changed || online != connected || now - last_draw >= 1000) {
-        live_render(U5_INSTANCE, &receiver, now);
+    // All six frames normally arrive in about 20 ms. Never block LVGL on a lost frame.
+    bool changed = pending && now - burst_start >= 50;
+    if (changed || (!pending && now - last_draw >= 1000)) {
+        pending = false;
+        dashboard_render(now);
         last_draw = now;
-        if (changed || online != connected) {
-            const CpuState *cpu = &receiver.cpu;
-            char line[160];
-            snprintf(line, sizeof(line),
-                     "UART=%s fetch=%s valid=%d cpu100=%u obs=%lu.%03lu age=%lu stale=%d\r\n",
-                     online ? "ok" : "lost", fetch_status_name(cpu->status), cpu->has_sample,
-                     cpu->sample.cpu_hundredths, (unsigned long)(cpu->sample.observed_ms / 1000),
-                     (unsigned long)(cpu->sample.observed_ms % 1000),
-                     (unsigned long)cpu_age_ms(cpu, now), cpu_is_stale(cpu, now, CPU_STALE_MS));
+    }
+    static int selection = -1;
+    if (selection != dashboard_selection()) {
+        selection = dashboard_selection();
+        log_message(selection < 0 ? "Overview" : nodes[selection].id);
+        log_message("\r\n");
+    }
+    static unsigned brightness = 80;
+    if (brightness != dashboard_brightness()) {
+        brightness = dashboard_brightness();
+        BSP_LCD_SetBrightness(0, brightness);
+        log_message("Brightness changed\r\n");
+    }
+    static uint32_t last_log;
+    if (changed && now - last_log >= 1900) {
+        last_log = now;
+        for (int n = 0; n < NODE_COUNT; ++n) {
+            const Channel *channels = dashboard.rx.channels[n];
+            char line[128];
+            snprintf(line, sizeof(line), "%s cpu=%s/%u mem=%s/%u age=%lu\r\n", nodes[n].id,
+                     fetch_status_name(channels[0].state.status), channels[0].state.sample.hundredths,
+                     fetch_status_name(channels[1].state.status), channels[1].state.sample.hundredths,
+                     (unsigned long)metric_age_ms(&channels[0].state, now));
             log_message(line);
         }
-        connected = online;
     }
 }

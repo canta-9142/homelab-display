@@ -40,16 +40,14 @@ else()
   set(PROMETHEUS_JOB
       node
       CACHE STRING "Prometheus job label")
-  set(PROMETHEUS_INSTANCE
-      ryzen
-      CACHE STRING "Prometheus instance label")
+  option(DISPLAY_PROXY "Use the fixed /display/v1/nodes endpoint" OFF)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_custom_command(
-    OUTPUT gateway_config.h cpu.path
+    OUTPUT gateway_config.h nodes.path
     COMMAND
       Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/configure_gateway.py"
       "${PROMETHEUS_IPV4}" "${PROMETHEUS_PORT}" "${PROMETHEUS_JOB}"
-      "${PROMETHEUS_INSTANCE}"
+      "${DISPLAY_PROXY}"
     DEPENDS configure_gateway.py
     COMMENT "Generating Prometheus HTTP request"
     VERBATIM)

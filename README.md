@@ -2,11 +2,13 @@
 
 自宅サーバーの様子を、Grafanaを開かずにひと目で確認できる5インチの常設ディスプレイ。既存のPrometheusから読み取った値を、2枚のSTM32ボードで1台の表示端末として描画する。
 
-**現在地**　[Phase 3](docs/roadmap.md) で N6 と U5 を UART 接続し、1台の CPU 使用率を実機に表示した。N6 は RAM 実行で、Prometheus への接続には開発 PC の一時中継を使った。表示の目的と範囲は [コンセプト](docs/concept.md) を参照。
+**現在地**　[Phase 4](docs/roadmap.md) で3台の CPU・メモリ使用率と直近15分の推移を実装した。N6 は ROCK 3B の固定エンドポイントから取得し、U5 は UART で受信した実測値を表示する。表示の目的と範囲は [コンセプト](docs/concept.md) を参照。
 
 ## 実データ画面
 
-N6 の [gateway](firmware/n6/gateway.c) が Prometheus を約30秒ごとに照会し、別スレッドで最新の状態を約2秒ごとに送る。U5 は [USART2 の受信割り込み](firmware/u5/receiver.c) でデータを蓄え、描画ループで完全なフレームだけを処理する。画面には CPU 使用率、元の観測時刻（UTC）、経過時間、取得結果、UART の状態を表示する。
+N6 の [gateway](firmware/n6/gateway.c) が約30秒ごとに3台分をまとめて照会し、別スレッドが約2秒ごとに最新の6項目を送る。U5 は [USART2 の受信割り込み](firmware/u5/receiver.c) でデータを蓄え、有効なフレームの値だけを反映する。CPU とメモリは独立して取得状態と観測時刻を保持する。
+
+一覧で行をタップすると、CPU とメモリの詳細が開く。`Back` で一覧に戻る。グラフは過去15分、縦軸は 0〜100%。[履歴](display/history.c) は指標ごとに最大31点を RAM に保持し、同じ観測時刻の再送は追加しない。45秒を超える間隔は線を切る。再起動後は新しく届いたデータから履歴を作る。`Brightness` は20〜100%を20%刻みで切り替え、起動時は80%になる。
 
 | 信号 | [N6](https://www.st.com/resource/en/user_manual/um3417-stm32n6-nucleo144-board-mb1940-stmicroelectronics.pdf#page=32) | [U5](https://www.st.com/resource/en/user_manual/um3223-discovery-kit-with-stm32u5g9zj-mcu-stmicroelectronics.pdf#page=24) |
 |---|---|---|
@@ -22,17 +24,17 @@ nix develop path:.#build --command bash -ec '
 '
 ```
 
-実データ版は `build/live/u5.bin`。受信対象の `U5_INSTANCE` は N6 の `PROMETHEUS_INSTANCE` と同じ値を使う（既定 `ryzen`）。[N6 のデータ取得](#n6-のデータ取得)と同じビルドで UART 送信も有効になる。検証用中継は `tests/relay.py` の `--live-seconds 600` で最大10分間、実データのみを返す。
+実データ版は `build/live/u5.bin`。対象は [telemetry.c](common/telemetry.c) の `nodes` に定義した `ryzen`、`rock3b`、`cubiea5e`。識別子は [N6 のクエリ](firmware/n6/configure_gateway.py) と固定エンドポイントの選択条件に対応する。
 
 ### 通信と更新停止
 
-[共通のフレーム処理](common/snapshot.c) はバージョン、単位（CPU 使用率の 0.01% 刻み）、取得状態、値の有無、値、評価・観測時刻、経過時間、ノード識別子を送受信する。数値はリトルエンディアン。CRC-16/CCITT-FALSE を付け、境界の `0x7e` とエスケープの `0x7d` は本文中でエスケープする。途中からの受信や破損時は次の完全なフレームで復帰する。
+[共通のフレーム処理](common/snapshot.c) はバージョン、指標と単位（CPU またはメモリ使用率の 0.01% 刻み）、取得状態、値の有無、値、評価・観測時刻、経過時間、ノード識別子を送受信する。数値はリトルエンディアン。CRC-16/CCITT-FALSE を付け、境界の `0x7e` とエスケープの `0x7d` は本文中でエスケープする。途中からの受信や破損時は次の完全なフレームで復帰する。
 
-有効なフレームが6.5秒途切れると `UART lost`、元の観測から90秒以上経過すると `Stale` を表示する。取得失敗中も前回値を保持し、同じ観測時刻の再受信で経過時間を巻き戻さない。初回取得前は `--` と表示する。
+指標ごとに有効なフレームが6.5秒途切れると通信途絶として扱う。元の観測から90秒以上経過すると `Stale` を表示する。取得失敗中も前回値を保持し、同じ観測時刻の再受信で経過時間を巻き戻さない。初回取得前は `--` と表示する。一覧の経過時間は取得済みの指標のうち古い方を示す。
 
-## 一覧画面
+## サンプル画面
 
-[共通画面](display/dashboard.c) は LVGL 9.3.0 で 800×480 の RGB565 バッファに描画する。下部の `Normal`、`Missing`、`Stale` をクリックまたはタップすると、[サンプル](display/demo.c)が切り替わる。欠測は `--`、更新停止は薄くした前回値と経過時間で示す。
+[共通画面](display/dashboard.c) は実データ版とサンプル版で共用し、LVGL 9.3.0 で 800×480 の RGB565 バッファに描画する。下部の `Normal`、`Missing`、`Stale` をクリックまたはタップすると、[サンプル](display/demo.c)が切り替わる。欠測は `--`、更新停止は薄くした前回値と経過時間で示す。
 
 ### Linux シミュレータ
 
@@ -47,7 +49,7 @@ nix develop path:.#simulator --command bash -ec '
 
 SDL2 のウィンドウは Esc で閉じる。CTest はウィンドウを開かずにボタンの押下と解放を試し、`build/simulator/` に各状態の BMP を保存する。
 
-### U5 画面版
+### U5 サンプル版
 
 ```sh
 nix develop path:.#build --command bash -ec '
@@ -135,7 +137,7 @@ nix develop path:.#hardware --command openocd -f firmware/n6/ram.cfg
 
 [boot_image.py](firmware/n6/boot_image.py) は [UM3234 第 4 章](https://www.st.com/resource/en/user_manual/um3234-how-to-proceed-with-boot-rom-on-stm32n6-mcus-stmicroelectronics.pdf#page=32) に沿って、開発用の署名なし v2.3 ヘッダーとチェックサムを生成する。ヘッダーは 576 バイトで、ベクタテーブルをファイル先頭から 1,024 バイトの位置に配置する。この構成は署名を必須とするデバイスには対応しない。
 
-以下は開発モード（JP2 が 2–3）のリセット直後に、実機用シェルで使用した書き込み手順。**書き込みは指定ボードの既存の起動イメージを上書きする。** `N6_SERIAL` は `STM32_Programmer_CLI -l stlink` で確認した NUCLEO-N657X0-Q のシリアル番号。
+以下は Phase 1 のエコー版を開発モード（JP2 が 2–3）のリセット直後に書き込んだ例。**書き込みは指定ボードの既存の起動イメージを上書きする。** `N6_SERIAL` は `STM32_Programmer_CLI -l stlink` で確認した NUCLEO-N657X0-Q のシリアル番号。
 
 ```sh
 python3 firmware/n6/boot_image.py build/n6/n6-echo.bin build/n6/n6-echo-boot.bin &&
@@ -147,7 +149,24 @@ Phase 1 のイメージは 81,600 バイトで、消去対象は先頭 2 セク�
 
 ## N6 のデータ取得
 
-`PROMETHEUS_IPV4` を指定すると、エコーサーバーの代わりに [gateway.c](firmware/n6/gateway.c) を組み込む。接続先は IPv4 の HTTP（既定ポート 9090）。ビルド時に `PROMETHEUS_JOB`（既定 `node`）と `PROMETHEUS_INSTANCE`（既定 `ryzen`）を指定できる。生成したリクエストは `build/gateway/cpu.path` で確認できる。
+### 常設版
+
+ROCK 3B の Caddy が `GET /display/v1/nodes` に対して固定クエリを実行する。設定は別リポジトリ `nixos-config` の `hosts/rock3b/monitoring.nix` にある。Prometheus は localhost 限定のまま、N6 からの通信を LAN アドレスと MAC アドレスで制限している。N6 の DHCP リースが別の IP に変わると取得できない。平文 HTTP のため信頼できる LAN 内で使用する。
+
+```sh
+nix develop path:.#n6 --command cmake -S firmware/n6 -B build/standalone \
+  -DCMAKE_BUILD_TYPE=MinSizeRel -DPROMETHEUS_IPV4="${ROCK3B_IP:?}" \
+  -DPROMETHEUS_PORT=9092 -DDISPLAY_PROXY=ON
+nix develop path:.#n6 --command cmake --build build/standalone
+nix develop path:.#n6 --command python3 firmware/n6/boot_image.py \
+  build/standalone/n6-gateway.bin build/standalone/n6-gateway-boot.bin
+```
+
+RAM 実行用は `n6-gateway.bin`、外部 Flash 用は `n6-gateway-boot.bin`。後者は上の [外部 Flash 起動](#n6-の外部-flash-起動)と同じローダー、アドレスを使用する。検証時は 98,976 バイトの書き込みと読み戻しが一致した。
+
+### Prometheus 直接接続・開発用中継
+
+`PROMETHEUS_IPV4` を指定すると [gateway.c](firmware/n6/gateway.c) が組み込まれる。`DISPLAY_PROXY=OFF`（既定）では Prometheus の HTTP API に直接接続する。標準ポートは 9090、`PROMETHEUS_JOB` は既定で `node`。生成した GET パスは `build/gateway/nodes.path` に出力する。
 
 ```sh
 nix develop path:.#n6 --command cmake -S firmware/n6 -B build/gateway \
@@ -158,7 +177,7 @@ nix develop path:.#hardware --command openocd \
   -c 'set image build/gateway/n6-gateway.bin' -f firmware/n6/ram.cfg
 ```
 
-ThreadX と NetX Duo で DHCP を取得し、30 秒ごとに `/api/v1/query` を照会する。CPU 使用率は直近 5 分の idle の増加率を全コアで平均して求める。同じクエリで各コアの最新サンプルのうち最も古い時刻を取得する。USART1 の `evaluated` はクエリ評価時刻、`observed` は元の観測時刻で、どちらも Unix 秒。初回の `age_ms` は両者の差で、同一サンプルの再取得時や取得失敗時もローカルの経過時間を反映する。90 秒以上で `stale=1` になる。
+ThreadX と NetX Duo で DHCP を取得し、約30秒ごとに照会する。CPU 使用率は直近5分の idle の増加率を全コアで平均して求め、観測時刻には各コアの最新サンプルのうち最も古い時刻を使う。メモリ使用率は `100 × (1 − MemAvailable / MemTotal)`、観測時刻は MemAvailable のサンプル時刻。初回の経過時間はクエリ評価時刻と観測時刻の差から求める。
 
 ### データ取得の検証
 
@@ -172,7 +191,7 @@ nix develop path:. --command bash -ec '
 '
 ```
 
-実機検証では ROCK 3B の Prometheus が localhost 限定のため、開発 PC で一時中継した。再現用の [relay.py](tests/relay.py) は、上記ビルドの `HTTP_IP`（開発 PC の LAN アドレス）と `HTTP_PORT` で待ち受ける。RAM ロード前に別の端末で起動する。
+Phase 2・3 の検証では開発 PC で一時中継した。常設版には不要。再現用の [relay.py](tests/relay.py) は、上記ビルドの `HTTP_IP`（開発 PC の LAN アドレス）と `HTTP_PORT` で待ち受ける。RAM ロード前に別の端末で起動する。
 
 ```sh
 nix develop path:. --command python3 tests/relay.py \
@@ -180,13 +199,14 @@ nix develop path:. --command python3 tests/relay.py \
   --client "${N6_IP:?}" --ssh "${PROMETHEUS_SSH_HOST:?}"
 ```
 
-指定した N6 の IPv4 アドレスと生成済みの GET パスだけを許可し、実データ、空の結果、不正な JSON、応答遅延、実データの順に試す。実データは既存の SSH 接続設定で接続先の `127.0.0.1:9090` から取得する。中継は 5 回の照会または約 3 分で終了する。実機の出力は `ok → empty → invalid → timeout → ok` と遷移し、最後の成功まで前回の値と観測時刻を保持した。
+指定した N6 の IPv4 アドレスと生成済みの GET パスだけを許可し、実データ、空の結果、不正な JSON、応答遅延、実データの順に試す。実データは既存の SSH 接続設定で接続先の `127.0.0.1:9090` から取得する。中継は 5 回の照会または約 3 分で終了する。`--live-seconds 600` の指定時は実データのみを最大10分間中継する。実機の出力は `ok → empty → invalid → timeout → ok` と遷移し、最後の成功まで前回の値と観測時刻を保持した。
 
 ## データの流れ
 
 ```mermaid
 flowchart LR
-    P["既存のPrometheus"] -->|"HTTP APIの応答"| N["NUCLEO-N657X0-Q"]
+    P["既存のPrometheus"] --> C["ROCK 3B の Caddy"]
+    C -->|"固定クエリの応答"| N["NUCLEO-N657X0-Q"]
     N -->|"UART"| U["STM32U5G9J-DK2"]
     U --> L["800×480 タッチ画面"]
 ```
@@ -197,7 +217,7 @@ flowchart LR
 | U5（Display） | 受信した値を保持し、画面描画・タッチ操作・更新停止の表示を担当する |
 | Linuxシミュレータ | U5と同じ表示ロジックにテストデータを渡し、PC上で画面を確認する |
 
-UARTは筐体内の2枚を接続する。外部接続は給電と有線LANを想定し、W5500や各サーバーへの個別配線は使わない。給電方法は実機で確認する。
+UARTは筐体内の2枚を接続する。外部接続は給電と有線LANで、W5500や各サーバーへの個別配線は使わない。開発PCを外した状態で、電源再投入から一覧の表示と更新まで確認した。
 
 ## 開発方針
 

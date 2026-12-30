@@ -1,4 +1,4 @@
-"""Build an unsigned STM32N6 v2.3 boot image for the Nucleo echo sample."""
+"""Build an unsigned STM32N6 v2.3 boot image for the Nucleo firmware."""
 
 import argparse
 import struct

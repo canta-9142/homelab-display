@@ -14,7 +14,7 @@ set(CONFIG_LV_USE_THORVG_INTERNAL
     OFF
     CACHE BOOL "")
 add_subdirectory("$ENV{LVGL}" lvgl EXCLUDE_FROM_ALL)
-add_library(dashboard STATIC dashboard.c demo.c ../common/telemetry.c
+add_library(dashboard STATIC dashboard.c demo.c history.c ../common/telemetry.c
                              ../common/snapshot.c)
 target_include_directories(dashboard PUBLIC . ../common)
 target_link_libraries(dashboard PUBLIC lvgl)

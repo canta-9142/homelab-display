@@ -2,6 +2,7 @@
 
 static lv_obj_t *buttons[3];
 static Scenario selected;
+static Dashboard demo;
 
 Scenario demo_current(void)
 {
@@ -11,26 +12,31 @@ Scenario demo_current(void)
 void demo_select(Scenario scenario)
 {
     selected = scenario;
-    Node nodes[NODE_COUNT] = {
-        {.name = "Ryzen 7 3700X", .has_memory = true, .memory_hundredths = 6300},
-        {.name = "ROCK 3B", .has_memory = true, .memory_hundredths = 4100},
-        {.name = "Cubie A5E", .has_memory = true, .memory_hundredths = 2800},
-    };
-    const CpuSample samples[] = {
-        {300000, 296000, 3200}, {300000, 288000, 800}, {300000, 281000, 5700}
-    };
-    for (int i = 0; i < NODE_COUNT; ++i) {
-        cpu_update(&nodes[i].cpu, 300000, FETCH_OK, &samples[i]);
+    demo = (Dashboard){0};
+    const unsigned base[NODE_COUNT][METRIC_COUNT] = {{3200, 6300}, {800, 4100}, {5700, 2800}};
+    const uint32_t now = 1200000;
+    for (int n = 0; n < NODE_COUNT; ++n) {
+        for (int m = 0; m < METRIC_COUNT; ++m) {
+            MetricState *s = &demo.rx.channels[n][m].state;
+            if (scenario == MISSING && (n == 1 || (n == 0 && m == METRIC_MEMORY))) {
+                s->status = FETCH_EMPTY;
+                continue;
+            }
+            for (int i = HISTORY_SIZE - 1; i >= 0; --i) {
+                if ((scenario == STALE && n == 1 && i < 4) ||
+                    (scenario == MISSING && i >= 10 && i < 14)) continue;
+                uint32_t time = now - 30000 * i;
+                MetricSample sample = {
+                    .evaluated_ms = time, .observed_ms = time - 4000 - n * 7000,
+                    .hundredths = base[n][m] + (i * i * 317 + i * 13) % (m ? 450 : 2900)
+                };
+                metric_update(s, time, FETCH_OK, &sample);
+                history_add(&demo.history[n][m], s);
+            }
+            if (scenario == STALE && n == 1) metric_update(s, now, FETCH_TIMEOUT, NULL);
+        }
     }
-    if (scenario == MISSING) {
-        nodes[0].has_memory = false;
-        nodes[1].has_memory = false;
-        nodes[1].cpu = (CpuState){.status = FETCH_EMPTY};
-    } else if (scenario == STALE) {
-        nodes[1].cpu.last_tick_ms -= 120000;
-        cpu_update(&nodes[1].cpu, 300000, FETCH_TIMEOUT, NULL);
-    }
-    dashboard_render(nodes, 300000);
+    dashboard_render(now);
 
     for (unsigned i = 0; i < 3; ++i) {
         lv_obj_set_style_bg_color(buttons[i], lv_color_hex(i == scenario ? 0xffffff : 0x202020), 0);
@@ -56,7 +62,7 @@ void demo_start(void)
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     static const char *const labels[] = {"Normal", "Missing", "Stale"};
     lv_obj_t *caption = lv_label_create(screen);
-    lv_label_set_text(caption, "SAMPLE DATA");
+    lv_label_set_text(caption, "Tap a node");
     lv_obj_set_pos(caption, 28, 430);
     lv_obj_set_style_text_font(caption, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(caption, lv_color_hex(0xb5b5b5), 0);
@@ -73,5 +79,6 @@ void demo_start(void)
         lv_label_set_text(label, labels[i]);
         lv_obj_center(label);
     }
+    dashboard_start(&demo, true);
     demo_select(NORMAL);
 }

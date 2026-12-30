@@ -3,6 +3,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define NODE_COUNT 3
+typedef enum { METRIC_CPU, METRIC_MEMORY, METRIC_COUNT } Metric;
+typedef struct {
+    const char *id;
+    const char *name;
+} NodeConfig;
+extern const NodeConfig nodes[NODE_COUNT];
+
 typedef enum {
     FETCH_PENDING,
     FETCH_OK,
@@ -17,19 +25,19 @@ typedef enum {
 typedef struct {
     uint64_t evaluated_ms;
     uint64_t observed_ms;
-    uint16_t cpu_hundredths; // 0..10000 represents 0.00..100.00 percent.
-} CpuSample;
+    uint16_t hundredths; // 0..10000 represents 0.00..100.00 percent.
+} MetricSample;
 
-// Zero-initialize one per node. A failed fetch never replaces the last sample.
+// Zero-initialize one per metric and node. A failed fetch never replaces the last sample.
 typedef struct {
-    CpuSample sample;
+    MetricSample sample;
     FetchStatus status;
     bool has_sample;
     uint32_t age_ms;
     uint32_t last_tick_ms;
-} CpuState;
+} MetricState;
 
-void cpu_update(CpuState *state, uint32_t now_ms, FetchStatus status, const CpuSample *sample);
-uint32_t cpu_age_ms(const CpuState *state, uint32_t now_ms);
-bool cpu_is_stale(const CpuState *state, uint32_t now_ms, uint32_t limit_ms);
+void metric_update(MetricState *state, uint32_t now_ms, FetchStatus status, const MetricSample *sample);
+uint32_t metric_age_ms(const MetricState *state, uint32_t now_ms);
+bool metric_is_stale(const MetricState *state, uint32_t now_ms, uint32_t limit_ms);
 const char *fetch_status_name(FetchStatus status);

@@ -1,9 +1,9 @@
 #include "snapshot.h"
 #include <string.h>
 
-// Version 1, CPU in hundredths of one percent. All integers are little endian.
+// Version 1, CPU and memory in hundredths of one percent. All integers are little endian.
 // A flag on each end allows a fresh packet to follow a truncated one.
-enum { FLAG = 0x7e, ESC = 0x7d, VERSION = 1, CPU_PERCENT = 1, ID_OFFSET = 26 };
+enum { FLAG = 0x7e, ESC = 0x7d, VERSION = 1, CPU_PERCENT = 1, MEMORY_PERCENT = 2, ID_OFFSET = 26 };
 
 static uint16_t crc16(const uint8_t *p, size_t len)
 {
@@ -34,19 +34,19 @@ static uint64_t get(const uint8_t *p, unsigned size)
     return value;
 }
 
-size_t snapshot_encode(uint8_t out[SNAPSHOT_WIRE_MAX], const char *node,
-                       const CpuState *state, uint32_t now)
+size_t snapshot_encode(uint8_t out[SNAPSHOT_WIRE_MAX], const char *node, Metric metric,
+                       const MetricState *state, uint32_t now)
 {
     size_t length = strlen(node);
-    if (!length || length > SNAPSHOT_MAX_ID) {
+    if (!length || length > SNAPSHOT_MAX_ID || (unsigned)metric >= METRIC_COUNT) {
         return 0;
     }
-    uint8_t p[SNAPSHOT_BYTES] = {VERSION, CPU_PERCENT, state->status, state->has_sample};
+    uint8_t p[SNAPSHOT_BYTES] = {VERSION, metric == METRIC_CPU ? CPU_PERCENT : MEMORY_PERCENT, state->status, state->has_sample};
     if (state->has_sample) {
-        put(p + 4, state->sample.cpu_hundredths, 2);
+        put(p + 4, state->sample.hundredths, 2);
         put(p + 6, state->sample.evaluated_ms, 8);
         put(p + 14, state->sample.observed_ms, 8);
-        put(p + 22, cpu_age_ms(state, now), 4);
+        put(p + 22, metric_age_ms(state, now), 4);
     }
     memcpy(p + ID_OFFSET, node, length);
     size_t end = ID_OFFSET + length;
@@ -65,71 +65,84 @@ size_t snapshot_encode(uint8_t out[SNAPSHOT_WIRE_MAX], const char *node,
     return used;
 }
 
-static bool accept_frame(Receiver *rx, const char *node, uint32_t now)
+static Channel *accept_frame(Receiver *rx, uint32_t now)
 {
     const uint8_t *p = rx->bytes;
-    size_t length = strlen(node);
-    size_t end = ID_OFFSET + length;
-    if (!length || rx->used != end + 2 || get(p + end, 2) != crc16(p, end) ||
-        p[0] != VERSION || p[1] != CPU_PERCENT || p[2] > FETCH_TOO_LARGE ||
-        p[3] > 1 || (!p[3] && p[2] == FETCH_OK) || memcmp(p + ID_OFFSET, node, length)) {
-        return false;
+    if (rx->used <= ID_OFFSET + 2) {
+        return NULL;
     }
+    size_t end = rx->used - 2;
+    if (get(p + end, 2) != crc16(p, end) || p[0] != VERSION ||
+        (p[1] != CPU_PERCENT && p[1] != MEMORY_PERCENT) || p[2] > FETCH_TOO_LARGE ||
+        p[3] > 1 || (!p[3] && p[2] == FETCH_OK)) {
+        return NULL;
+    }
+    unsigned node = 0;
+    size_t length = end - ID_OFFSET;
+    while (node < NODE_COUNT && (strlen(nodes[node].id) != length ||
+           memcmp(p + ID_OFFSET, nodes[node].id, length))) {
+        ++node;
+    }
+    if (node == NODE_COUNT) {
+        return NULL;
+    }
+    Metric metric = p[1] == CPU_PERCENT ? METRIC_CPU : METRIC_MEMORY;
+    Channel *channel = &rx->channels[node][metric];
 
     // A restarted display can receive a cached sample during an outage.
-    CpuState cpu = rx->cpu;
+    MetricState reading = channel->state;
     if (p[3]) {
-        CpuSample sample = {.cpu_hundredths = get(p + 4, 2),
+        MetricSample sample = {.hundredths = get(p + 4, 2),
                             .evaluated_ms = get(p + 6, 8), .observed_ms = get(p + 14, 8)};
-        cpu_update(&cpu, now, FETCH_OK, &sample);
-        if (cpu.status != FETCH_OK) {
-            return false;
+        metric_update(&reading, now, FETCH_OK, &sample);
+        if (reading.status != FETCH_OK) {
+            return NULL;
         }
         uint32_t age = get(p + 22, 4);
-        if (cpu.age_ms < age) {
-            cpu.age_ms = age;
+        if (reading.age_ms < age) {
+            reading.age_ms = age;
         }
     }
     // A rebooted sender may have no sample yet. Preserve the display's copy.
-    cpu.status = p[2];
-    rx->cpu = cpu;
-    rx->last_frame_ms = now;
-    rx->received = true;
-    return true;
+    reading.status = p[2];
+    channel->state = reading;
+    channel->last_frame_ms = now;
+    channel->received = true;
+    return channel;
 }
 
-bool snapshot_feed(Receiver *rx, const char *node, uint8_t byte, uint32_t now)
+Channel *snapshot_feed(Receiver *rx, uint8_t byte, uint32_t now)
 {
     if (byte == FLAG) {
-        bool valid = rx->active && !rx->escape && accept_frame(rx, node, now);
+        Channel *valid = rx->active && !rx->escape ? accept_frame(rx, now) : NULL;
         rx->used = 0;
         rx->escape = false;
         rx->active = true;
         return valid;
     }
     if (!rx->active) {
-        return false;
+        return NULL;
     }
     if (rx->escape) {
         byte ^= 0x20;
         rx->escape = false;
         if (byte != ESC && byte != FLAG) {
             rx->active = false;
-            return false;
+            return NULL;
         }
     } else if (byte == ESC) {
         rx->escape = true;
-        return false;
+        return NULL;
     }
     if (rx->used == sizeof(rx->bytes)) {
         rx->active = false;
     } else {
         rx->bytes[rx->used++] = byte;
     }
-    return false;
+    return NULL;
 }
 
-bool snapshot_online(const Receiver *rx, uint32_t now)
+bool snapshot_online(const Channel *channel, uint32_t now)
 {
-    return rx->received && now - rx->last_frame_ms < UART_TIMEOUT_MS;
+    return channel->received && now - channel->last_frame_ms < UART_TIMEOUT_MS;
 }

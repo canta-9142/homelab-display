@@ -20,7 +20,7 @@ class Relay(HTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != cpu_path:
+        if self.path != query_path:
             self.send_error(404)
             return
 
@@ -36,7 +36,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         else:
             # The remote command only uses the locally generated request.
-            url = "http://127.0.0.1:9090" + cpu_path
+            url = "http://127.0.0.1:9090" + query_path
             try:
                 data = subprocess.check_output(
                     [
@@ -69,13 +69,13 @@ if __name__ == "__main__":
     parser.add_argument("--ssh", required=True)
     parser.add_argument("--live-seconds", type=int, default=0,
                         help="Forward only real queries for up to 600 seconds")
-    parser.add_argument("--path", type=Path, default=Path("build/gateway/cpu.path"))
+    parser.add_argument("--path", type=Path, default=Path("build/gateway/nodes.path"))
     args = parser.parse_args()
     if not 0 <= args.live_seconds <= 600:
         parser.error("Live duration must be between 0 and 600 seconds")
-    cpu_path = args.path.read_text().strip()
-    if args.listen.is_unspecified or not re.fullmatch(r"/api/v1/query\?query=[A-Za-z0-9%_.~-]+", cpu_path):
-        parser.error("Specify a single local address and a generated CPU query path")
+    query_path = args.path.read_text().strip()
+    if args.listen.is_unspecified or not re.fullmatch(r"/api/v1/query\?query=[A-Za-z0-9%_.~-]+", query_path):
+        parser.error("Specify a single local address and a generated nodes query path")
 
     with Relay((str(args.listen), args.port), Handler) as server:
         server.failed = False

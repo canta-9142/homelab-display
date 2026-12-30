@@ -50,37 +50,50 @@ static int snapshots(void)
     }
     click(339, 440, true);
     click(339, 440, false);
+    for (int n = 0; n < NODE_COUNT; ++n) {
+        lv_refr_now(NULL);
+        click(120, 150 + 96 * n, true);
+        click(120, 150 + 96 * n, false);
+        lv_refr_now(NULL);
+        if (dashboard_selection() != n) return 1;
+        if (n == 0 && SDL_SaveBMP(frame, "detail.bmp") != 0) return 1;
+        click(83, 36, true);
+        click(83, 36, false);
+        if (dashboard_selection() != -1) return 1;
+    }
     return demo_current() != NORMAL;
 }
 
 static int live_snapshots(void)
 {
-    Receiver rx = {0};
-    CpuState tx = {0};
-    const CpuSample sample = {.cpu_hundredths = 282, .evaluated_ms = 1798594841892ULL,
+    Dashboard model = {0};
+    dashboard_start(&model, false);
+    Channel *cpu = &model.rx.channels[0][METRIC_CPU];
+    MetricState tx = {0};
+    const MetricSample sample = {.hundredths = 282, .evaluated_ms = 1798594841892ULL,
                               .observed_ms = 1798594828403ULL};
     const char *files[] = {"waiting.bmp", "current.bmp", "lost.bmp", "expired.bmp", "recovered.bmp"};
     const uint32_t times[] = {0, 1000, 8000, 91000, 92000};
     for (unsigned i = 0; i < sizeof(times) / sizeof(times[0]); ++i) {
         uint32_t now = times[i];
         if (i == 1 || i == 4) {
-            CpuSample reading = sample;
+            MetricSample reading = sample;
             if (i == 4) {
                 reading.evaluated_ms += 90000;
                 reading.observed_ms += 90000;
             }
-            cpu_update(&tx, now, FETCH_OK, &reading);
+            metric_update(&tx, now, FETCH_OK, &reading);
             uint8_t wire[SNAPSHOT_WIRE_MAX];
-            size_t len = snapshot_encode(wire, "ryzen", &tx, now);
+            size_t len = snapshot_encode(wire, "ryzen", METRIC_CPU, &tx, now);
             for (size_t j = 0; j < len; ++j) {
-                snapshot_feed(&rx, "ryzen", wire[j], now);
+                snapshot_feed(&model.rx, wire[j], now);
             }
         }
-        if (snapshot_online(&rx, now) != (i == 1 || i == 4) ||
-            cpu_is_stale(&rx.cpu, now, CPU_STALE_MS) != (i == 3)) {
+        if (snapshot_online(cpu, now) != (i == 1 || i == 4) ||
+            metric_is_stale(&cpu->state, now, METRIC_STALE_MS) != (i == 3)) {
             return 1;
         }
-        live_render("ryzen", &rx, now);
+        dashboard_render(now);
         lv_refr_now(NULL);
         if (SDL_SaveBMP(frame, files[i]) != 0) {
             return 1;

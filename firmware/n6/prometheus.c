@@ -1,6 +1,7 @@
 #include "prometheus.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "core_json.h"
@@ -43,7 +44,15 @@ static bool number(Value value, JSONTypes_t type, double *out)
     return end == text + value.size && isfinite(*out);
 }
 
-FetchStatus prom_parse(const char *body, size_t size, const char *instance, CpuSample *sample)
+typedef struct {
+    double evaluated;
+    double value;
+    double observed;
+    unsigned seen;
+    bool invalid;
+} Pair;
+
+FetchStatus prom_parse(const char *body, size_t size, Readings *out)
 {
     if (!size) {
         return FETCH_EMPTY;
@@ -58,41 +67,65 @@ FetchStatus prom_parse(const char *body, size_t size, const char *instance, CpuS
         return FETCH_INVALID;
     }
     Value rows = lookup(root, "data.result");
-    if (rows.type != JSONArray || lookup(rows, "[2]").data) {
+    if (rows.type != JSONArray) {
         return FETCH_INVALID;
     }
-
-    // One PromQL evaluation returns two named rows, in either order.
-    double cpu = -1, observed = -1, evaluated = 0;
-    for (unsigned i = 0; i < 2; ++i) {
-        Value row = lookup(rows, i ? "[1]" : "[0]");
+    Pair pairs[NODE_COUNT][METRIC_COUNT] = {0};
+    for (unsigned i = 0; ; ++i) {
+        char path[12];
+        snprintf(path, sizeof(path), "[%u]", i);
+        Value row = lookup(rows, path);
         if (!row.data) {
-            return FETCH_EMPTY;
+            break;
+        }
+        if (i >= NODE_COUNT * METRIC_COUNT * 2) {
+            return FETCH_INVALID;
+        }
+        Value instance = lookup(row, "metric.instance");
+        unsigned n = 0;
+        while (n < NODE_COUNT && !equals(instance, nodes[n].id)) {
+            ++n;
         }
         Value field = lookup(row, "metric.field");
-        Value pair = lookup(row, "value");
-        double timestamp, value;
-        if (!equals(lookup(row, "metric.instance"), instance) ||
-            pair.type != JSONArray || lookup(pair, "[2]").data ||
-            !number(lookup(pair, "[0]"), JSONNumber, &timestamp) ||
-            !number(lookup(pair, "[1]"), JSONString, &value) ||
-            timestamp <= 0 || timestamp > 4294967295.0 ||
-            (i && timestamp != evaluated)) {
+        bool memory = equals(field, "memory") || equals(field, "memory_observed");
+        if (n == NODE_COUNT || (!memory && !equals(field, "cpu") && !equals(field, "observed"))) {
             return FETCH_INVALID;
         }
-        evaluated = timestamp;
-        if (equals(field, "cpu") && cpu < 0 && value >= 0 && value <= 100) {
-            cpu = value;
-        } else if (equals(field, "observed") && observed < 0 && value > 0 && value <= evaluated) {
-            observed = value;
+        bool observed = equals(field, memory ? "memory_observed" : "observed");
+        Pair *pair = &pairs[n][memory ? METRIC_MEMORY : METRIC_CPU];
+        unsigned bit = observed ? 2 : 1;
+        Value tuple = lookup(row, "value");
+        double evaluated, value;
+        if ((pair->seen & bit) || tuple.type != JSONArray || lookup(tuple, "[2]").data ||
+            !number(lookup(tuple, "[0]"), JSONNumber, &evaluated) ||
+            !number(lookup(tuple, "[1]"), JSONString, &value) ||
+            evaluated <= 0 || evaluated > 4294967295.0 ||
+            (pair->seen && evaluated != pair->evaluated) ||
+            (observed ? (value <= 0 || value > evaluated) : (value < 0 || value > 100))) {
+            pair->invalid = true;
+            continue;
+        }
+        pair->evaluated = evaluated;
+        pair->seen |= bit;
+        if (observed) {
+            pair->observed = value;
         } else {
-            return FETCH_INVALID;
+            pair->value = value;
         }
     }
-    *sample = (CpuSample){
-        .cpu_hundredths = (uint16_t)(cpu * 100 + 0.5),
-        .observed_ms = (uint64_t)(observed * 1000 + 0.5),
-        .evaluated_ms = (uint64_t)(evaluated * 1000 + 0.5),
-    };
+    for (unsigned n = 0; n < NODE_COUNT; ++n) {
+        for (unsigned m = 0; m < METRIC_COUNT; ++m) {
+            Pair p = pairs[n][m];
+            Result *result = &out->items[n][m];
+            result->status = p.invalid ? FETCH_INVALID : p.seen == 3 ? FETCH_OK : FETCH_EMPTY;
+            if (result->status == FETCH_OK) {
+                result->sample = (MetricSample){
+                    .hundredths = (uint16_t)(p.value * 100 + 0.5),
+                    .observed_ms = (uint64_t)(p.observed * 1000 + 0.5),
+                    .evaluated_ms = (uint64_t)(p.evaluated * 1000 + 0.5),
+                };
+            }
+        }
+    }
     return FETCH_OK;
 }
