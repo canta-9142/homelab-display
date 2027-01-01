@@ -77,8 +77,8 @@ void demo_start(uint64_t utc_ms)
         lv_obj_t *button = buttons[i] = lv_obj_create(screen);
         lv_obj_remove_style_all(button);
         lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(button, 96, 50);
-        lv_obj_set_pos(button, 246 + i * 102, 10);
+        lv_obj_set_size(button, 80, 50);
+        lv_obj_set_pos(button, 520 + i * 86, 10);
         lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
         lv_obj_add_event_cb(button, clicked, LV_EVENT_CLICKED, NULL);
         lv_obj_t *label = lv_label_create(button);

@@ -101,8 +101,8 @@ static int snapshots(void)
     const char *files[] = {"normal.bmp", "missing.bmp", "stale.bmp"};
     for (unsigned i = 0; i < 3; ++i) {
         lv_refr_now(NULL);
-        click(294 + 102 * i, 35, true);
-        click(294 + 102 * i, 35, false);
+        click(560 + 86 * i, 35, true);
+        click(560 + 86 * i, 35, false);
         lv_refr_now(NULL);
         if (demo_current() != i || SDL_SaveBMP(frame, files[i]) != 0) {
             fprintf(stderr, "Failed to render %s: %s\n", files[i], SDL_GetError());
@@ -117,8 +117,8 @@ static int snapshots(void)
         tap(100, 447);
         if (dashboard_selection() != OVERVIEW) return 1;
     }
-    click(294, 35, true);
-    click(294, 35, false);
+    click(560, 35, true);
+    click(560, 35, false);
     for (int n = 0; n < NODE_COUNT; ++n) {
         lv_refr_now(NULL);
         click(120, 150 + 96 * n, true);
@@ -146,8 +146,19 @@ static int live_snapshots(void)
     if (dashboard_selection() != CLOCK_VIEW || SDL_SaveBMP(frame, "clock-wait.bmp")) return 1;
     tap(400, 220);
     if (dashboard_selection() != OVERVIEW) return 1;
-    for (unsigned i = 0; i < 20; ++i) dashboard_ambient(true, 1750);
-    if (model.light.manual || model.light.level != 70) return 1;
+    tap(671, 35);
+    if (!model.light.manual || model.light.level != 20) return 1;
+    tap(650, 440);
+    if (dashboard_selection() != CI_VIEW || model.light.level != 20) return 1;
+    for (unsigned level = 40; level <= 100; level += 20) {
+        tap(671, 35);
+        if (!model.light.manual || model.light.level != level) return 1;
+    }
+    tap(100, 440);
+    if (dashboard_selection() != OVERVIEW || model.light.level != 100) return 1;
+    tap(671, 35);
+    for (unsigned i = 0; i < 30; ++i) dashboard_ambient(true, 1750);
+    if (model.light.manual || model.light.level != 37) return 1;
     Channel *cpu = &model.rx.channels[0][METRIC_CPU];
     MetricState tx = {0};
     const MetricSample sample = {.hundredths = 282, .evaluated_ms = 1798594841892ULL,

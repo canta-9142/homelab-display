@@ -50,6 +50,7 @@ typedef struct {
 
 static Dashboard *data;
 static lv_obj_t *table, *detail, *link, *title;
+static lv_obj_t *brightness_button, *brightness_label;
 static lv_obj_t *graphs[METRIC_COUNT], *numbers[METRIC_COUNT], *ages[METRIC_COUNT];
 static Row rows[NODE_COUNT];
 static WallClock clock_time;
@@ -362,6 +363,9 @@ static void show_view(int view)
     lv_obj_set_flag(table, LV_OBJ_FLAG_HIDDEN, selected != OVERVIEW);
     lv_obj_set_flag(detail, LV_OBJ_FLAG_HIDDEN, selected < 0);
     lv_obj_set_flag(ci_view, LV_OBJ_FLAG_HIDDEN, selected != CI_VIEW);
+    if (brightness_button) {
+        lv_obj_set_flag(brightness_button, LV_OBJ_FLAG_HIDDEN, selected != OVERVIEW && selected != CI_VIEW);
+    }
     if (selected >= 0) lv_label_set_text(title, nodes[selected].name);
     dashboard_render(sample_mode ? tick : lv_tick_get());
 }
@@ -389,15 +393,44 @@ void dashboard_demo_time(uint64_t utc_ms)
     flip_update(utc_ms, clock_date, true);
 }
 
+static void show_brightness(void)
+{
+    const Backlight *light = &data->light;
+    if (light->manual) {
+        lv_label_set_text_fmt(brightness_label, "Brightness  %u%%", light->level);
+    } else {
+        lv_label_set_text(brightness_label, light->ready ? "Brightness  Auto" : "Auto  /  ADC error");
+    }
+}
+
 void dashboard_ambient(bool valid, uint16_t raw)
 {
-    backlight_sample(&data->light, valid, raw);
+    Backlight *light = &data->light;
+    bool ready = light->ready;
+    backlight_sample(light, valid, raw);
+    if (brightness_label && !light->manual && ready != light->ready) show_brightness();
 }
 
 static void action(lv_obj_t *obj, lv_event_cb_t cb, int index)
 {
     lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+}
+
+static void cycle_brightness(lv_event_t *event)
+{
+    (void)event;
+    backlight_cycle(&data->light);
+    show_brightness();
+}
+
+static void make_brightness(void)
+{
+    brightness_button = box(lv_screen_active(), 570, 10, 202, 50, 0x202020);
+    action(brightness_button, cycle_brightness, 0);
+    brightness_label = text(brightness_button, 0, 0, "", &lv_font_montserrat_18, WHITE);
+    lv_obj_center(brightness_label);
+    show_brightness();
 }
 
 static CiRunLine make_latest_ci(lv_obj_t *parent, lv_align_t align, int y)
@@ -460,7 +493,7 @@ static void make_table(void)
     }
     text(table, 68, 17, "Homelab", &lv_font_montserrat_28, WHITE);
     link = text(table, 0, 0, "", &ci_run_font, MUTED);
-    lv_obj_align(link, LV_ALIGN_TOP_RIGHT, -28, 24);
+    lv_obj_align(link, LV_ALIGN_TOP_MID, 0, 24);
     text(table, 28, 80, "NODE", &lv_font_montserrat_16, MUTED);
     text(table, 254, 80, "CPU", &lv_font_montserrat_16, MUTED);
     text(table, 436, 80, "MEMORY", &lv_font_montserrat_16, MUTED);
@@ -529,7 +562,7 @@ static void make_ci(void)
     lv_obj_add_flag(ci_view, LV_OBJ_FLAG_HIDDEN);
     text(ci_view, 28, 22, "Nix CI", &lv_font_montserrat_28, WHITE);
     ci_summary = text(ci_view, 0, 0, "", &lv_font_montserrat_18, MUTED);
-    lv_obj_align(ci_summary, LV_ALIGN_TOP_RIGHT, -28, 29);
+    lv_obj_align(ci_summary, LV_ALIGN_TOP_MID, 0, 24);
     text(ci_view, 28, 80, "RUN", &lv_font_montserrat_16, MUTED);
     text(ci_view, 146, 80, "JOB / TYPE", &lv_font_montserrat_16, MUTED);
     text(ci_view, 360, 80, "ACTIVITY", &lv_font_montserrat_16, MUTED);
@@ -568,6 +601,7 @@ lv_obj_t *dashboard_start(Dashboard *model, bool demo)
     make_detail();
     make_ci();
     make_clock();
+    if (!sample_mode) make_brightness();
     make_navigation();
     show_view(CLOCK_VIEW);
     lv_timer_create(clock_timer, 16, NULL);

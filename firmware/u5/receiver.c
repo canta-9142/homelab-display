@@ -14,12 +14,21 @@ static Dashboard dashboard;
 static bool ambient_ready;
 static uint32_t last_sample;
 static uint16_t raw;
+static int applied_level = -1;
 
 static void sample_light(uint32_t now)
 {
     last_sample = now;
     bool valid = ambient_ready && ambient_read(&raw);
     dashboard_ambient(valid, raw);
+}
+
+static void apply_light(void)
+{
+    unsigned level = dashboard.light.level;
+    if (applied_level != (int)level && BSP_LCD_SetBrightness(0, level) == BSP_ERROR_NONE) {
+        applied_level = (int)level;
+    }
 }
 
 void USART2_IRQHandler(void)
@@ -61,6 +70,7 @@ bool receiver_init(void)
     ambient_ready = ambient_init();
     dashboard_start(&dashboard, false);
     sample_light(HAL_GetTick());
+    apply_light();
     dashboard_render(HAL_GetTick());
     return true;
 }
@@ -73,17 +83,14 @@ void receiver_poll(void (*log_message)(const char *))
     uint32_t now = HAL_GetTick();
     if (now - last_sample >= BACKLIGHT_INTERVAL_MS) sample_light(now);
     const Backlight *light = &dashboard.light;
-    static unsigned applied;
-    if (applied != light->level && BSP_LCD_SetBrightness(0, light->level) == BSP_ERROR_NONE) {
-        applied = light->level;
-    }
+    apply_light();
     static uint32_t last_light_log;
     static bool manual;
     if (now - last_light_log >= 1000 || manual != light->manual) {
         last_light_log = now;
         manual = light->manual;
         char line[72];
-        snprintf(line, sizeof(line), "CdS raw=%u level=%u mode=%s%s\r\n", raw, applied,
+        snprintf(line, sizeof(line), "CdS raw=%u level=%d mode=%s%s\r\n", raw, applied_level,
                  manual ? "manual" : "auto", light->ready ? "" : " ADC error");
         log_message(line);
     }
